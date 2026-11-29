@@ -6,16 +6,18 @@
 
 | 任务 | 位置 |
 |------|------|
-| 校验/默认值/markdown 清洗/截断 | [NotificationNormalizer.cs](src/WinNtf.Core/NotificationNormalizer.cs) |
-| 弹窗位置算法（center/top-right/bottom-right） | [Positioning/PositionCalculator.cs](src/WinNtf.Core/Positioning/PositionCalculator.cs) |
-| 可见槽位分配/回收 | [NotificationSlotQueue.cs](src/WinNtf.Core/NotificationSlotQueue.cs) |
-| 配置 load/save/校验 + 默认路径 | [AppConfigStore.cs](src/WinNtf.Core/AppConfigStore.cs) · [AppConfig.cs](src/WinNtf.Core/AppConfig.cs) |
+| payload 校验/规范化和名称 | [NotificationNormalizer.cs](NotificationNormalizer.cs) · [RepoNameNormalizer.cs](RepoNameNormalizer.cs) |
+| 状态/徽标 | [Docking/DockStateStore.cs](Docking/DockStateStore.cs) |
+| 边缘吸附 | [Positioning/DockPositionCalculator.cs](Positioning/DockPositionCalculator.cs) |
+| 视觉样式 | [RepoVisualResolver.cs](RepoVisualResolver.cs) |
+| 配置 load/save/校验 + 默认路径 | [AppConfigStore.cs](AppConfigStore.cs) · [AppConfig.cs](AppConfig.cs) |
 
 ## 领域规则（改动前先读）
 
-- `NotificationNormalizer`：`text` 必填（空白抛 `NotificationValidationException`）；默认 title `win-ntf`，默认 duration `10000ms`，`MaxTextLength=400`（超出加 `...`）。`persistent=true` 强制 duration=0。`durationMs<0` 抛错。
+- `text` 必须非空白；分组时 `repo` 优先于 `title`。
+- `durationMs`、`position`、`persistent` 仍是兼容的请求字段，但不决定 dock 生命周期。
+- 每次 notify 都添加一个独立过期的徽标事件；working/blocked 会话保持活跃，直到被更新或变为 stale。
 - variant 默认色硬编码在 `DefaultColorFor`：success `#4ADE80`、warning `#FBBF24`、error `#EF4444`、tool/info `#60A5FA`。`color` 只接受 `^#[0-9a-fA-F]{6}$`，否则回退 variant 默认色。
-- `NotificationSlotQueue`：用 `SortedSet<int>` 管理槽位，`TryAcquire` 取**最小**可用槽（满了返回 `null`），`Release` 归还。
 - `AppConfigStore.DefaultPath()` = `%APPDATA%/win-ntf/config.json`。`LoadOrCreate` 不存在则写默认；存在则反序列化 + `Validate()`。
 
 ## 约定

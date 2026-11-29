@@ -26,14 +26,17 @@ public sealed class NotificationNormalizer
             throw new NotificationValidationException("durationMs must be greater than or equal to 0");
         }
 
+        var title = string.IsNullOrWhiteSpace(request.Title) ? DefaultTitle : request.Title.Trim();
+
         return new NormalizedNotification(
-            Title: string.IsNullOrWhiteSpace(request.Title) ? DefaultTitle : request.Title.Trim(),
+            Title: title,
             Text: Truncate(CleanMarkdown(request.Text), MaxTextLength),
             Variant: variant,
             Color: IsHexColor(request.Color) ? request.Color! : DefaultColorFor(variant),
             DurationMs: durationMs,
             Position: request.Position ?? NotificationPosition.TopRight,
-            Persistent: request.Persistent);
+            Persistent: request.Persistent,
+            Repo: RepoNameNormalizer.NormalizeDisplayName(request.Repo, title));
     }
 
     public static string CleanMarkdown(string text)

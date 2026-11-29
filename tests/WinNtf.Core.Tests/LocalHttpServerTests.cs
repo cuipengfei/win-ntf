@@ -1,4 +1,5 @@
 using WinNtf.Core;
+using WinNtf.Core.Docking;
 using WinNtf.Server;
 
 namespace WinNtf.Core.Tests;
@@ -150,6 +151,125 @@ public static class LocalHttpServerTests
         TestAssert.True(response.StartsWith("HTTP/1.1 400 Bad Request", StringComparison.Ordinal));
     }
 
+    public static async Task StateForwardsCaseInsensitiveStateToSink()
+    {
+        var port = FreeTcpPort();
+        var sink = new CapturingSink();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            sink);
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var response = await client.PostAsync(
+            "/state",
+            Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"WoRkInG\",\"seq\":3,\"app\":\"omp\"}"));
+
+        TestAssert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
+        TestAssert.Equal("{\"status\":\"accepted\"}", await response.Content.ReadAsStringAsync());
+        TestAssert.NotNull(sink.LastState);
+        TestAssert.Equal("win-ntf", sink.LastState!.Repo);
+        TestAssert.Equal("s1", sink.LastState.SessionId);
+        TestAssert.Equal(AgentSessionState.Working, sink.LastState.State);
+        TestAssert.Equal(3, sink.LastState.Seq);
+        TestAssert.Equal("omp", sink.LastState.App);
+    }
+
+    public static async Task StateRejectsMissingRequiredFields()
+    {
+        var port = FreeTcpPort();
+        var sink = new CapturingSink();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            sink);
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var missingRepo = await client.PostAsync("/state", Json("{\"sessionId\":\"s1\",\"state\":\"working\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, missingRepo.StatusCode);
+        TestAssert.Equal("{\"error\":\"repo is required\"}", await missingRepo.Content.ReadAsStringAsync());
+
+        var blankSession = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"  \",\"state\":\"working\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, blankSession.StatusCode);
+
+        var missingState = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, missingState.StatusCode);
+        TestAssert.Null(sink.LastState);
+    }
+
+    public static async Task StateRejectsInvalidStateValue()
+    {
+        var port = FreeTcpPort();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            new CapturingSink());
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var unknownName = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"paused\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, unknownName.StatusCode);
+
+        var integerEnum = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":1}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, integerEnum.StatusCode);
+    }
+
+    public static async Task StateRejectsNumericAndCompoundStateValues()
+    {
+        var port = FreeTcpPort();
+        var sink = new CapturingSink();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            sink);
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var one = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"1\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, one.StatusCode);
+
+        var seven = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"7\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, seven.StatusCode);
+
+        var compound = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"working,blocked\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, compound.StatusCode);
+        TestAssert.Null(sink.LastState);
+    }
+
+    public static async Task StateRejectsBadJson()
+    {
+        var port = FreeTcpPort();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            new CapturingSink());
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var response = await client.PostAsync("/state", Json("{\"repo\":\"win-ntf\""));
+
+        TestAssert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+        TestAssert.Equal("{\"error\":\"Invalid JSON\"}", await response.Content.ReadAsStringAsync());
+    }
+
+    public static async Task StateRejectsOversizedPayload()
+    {
+        var port = FreeTcpPort();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            new CapturingSink());
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var largeText = new string('x', (int)LocalHttpServer.MaxRequestBodyBytes + 1024);
+        var response = await client.PostAsync("/state", Json("{\"repo\":\"r\",\"sessionId\":\"s\",\"state\":\"working\",\"pad\":\"" + largeText + "\"}"));
+
+        TestAssert.Equal(System.Net.HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
     private static StringContent Json(string json) => new(json, System.Text.Encoding.UTF8, "application/json");
 
     private static int FreeTcpPort()
@@ -164,10 +284,17 @@ public static class LocalHttpServerTests
     private sealed class CapturingSink : INotificationSink
     {
         public NormalizedNotification? Last { get; private set; }
+        public StateReportRequest? LastState { get; private set; }
 
         public Task ShowAsync(NormalizedNotification notification, CancellationToken cancellationToken)
         {
             Last = notification;
+            return Task.CompletedTask;
+        }
+
+        public Task ReportStateAsync(StateReportRequest state, CancellationToken cancellationToken)
+        {
+            LastState = state;
             return Task.CompletedTask;
         }
     }

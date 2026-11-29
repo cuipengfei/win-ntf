@@ -7,4 +7,5 @@ public sealed record NormalizedNotification(
     string Color,
     int DurationMs,
     NotificationPosition Position,
-    bool Persistent);
+    bool Persistent,
+    string Repo = "");

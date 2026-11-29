@@ -41,4 +41,22 @@ public static class NotificationNormalizerTests
         TestAssert.Equal(0, result.DurationMs);
         TestAssert.True(result.Persistent);
     }
+
+    public static void NormalizeFillsRepoFromRequest()
+    {
+        var result = new NotificationNormalizer().Normalize(new NotificationRequest(null, "done", Repo: " repo-a "));
+        TestAssert.Equal("repo-a", result.Repo);
+    }
+
+    public static void NormalizeFallsBackToTitleForRepo()
+    {
+        var result = new NotificationNormalizer().Normalize(new NotificationRequest("\U0001F916 omp: Deploy done", "text"));
+        TestAssert.Equal("Deploy done", result.Repo);
+    }
+
+    public static void NormalizeDefaultsRepoToWinNtf()
+    {
+        var result = new NotificationNormalizer().Normalize(new NotificationRequest(null, "text"));
+        TestAssert.Equal("win-ntf", result.Repo);
+    }
 }

@@ -1,4 +1,5 @@
 using System.Threading;
+using WinNtf.Core;
 
 namespace WinNtf.App;
 
@@ -8,9 +9,12 @@ public sealed class SingleInstanceGuard : IDisposable
     private readonly Mutex _mutex;
     private bool _disposed;
 
-    public SingleInstanceGuard()
+    public SingleInstanceGuard(string? instanceKey = null)
     {
-        _mutex = new Mutex(initiallyOwned: true, MutexName, out var createdNew);
+        var mutexName = string.IsNullOrWhiteSpace(instanceKey)
+            ? MutexName
+            : $@"Local\win-ntf-{RepoVisualResolver.ComputeHash(instanceKey):x8}";
+        _mutex = new Mutex(initiallyOwned: true, mutexName, out var createdNew);
         IsPrimaryInstance = createdNew;
     }
 

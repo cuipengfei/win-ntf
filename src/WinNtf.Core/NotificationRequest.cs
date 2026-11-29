@@ -7,4 +7,5 @@ public sealed record NotificationRequest(
     string? Color = null,
     int? DurationMs = null,
     NotificationPosition? Position = null,
-    bool Persistent = false);
+    bool Persistent = false,
+    string? Repo = null);

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using WinNtf.Core;
+using WinNtf.Core.Docking;
 
 namespace WinNtf.Server;
 
@@ -138,6 +139,18 @@ public sealed class LocalHttpServer : IAsyncDisposable
                 return;
             }
 
+            if (request.Method == "POST" && request.Path == "/state")
+            {
+                if (request.BodyTooLarge)
+                {
+                    await WriteResponseAsync(stream, 413, "Payload Too Large", null, timeout.Token);
+                    return;
+                }
+
+                await HandleStateAsync(stream, request.Body, timeout.Token);
+                return;
+            }
+
             await WriteResponseAsync(stream, 404, "Not Found", null, timeout.Token);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
@@ -172,6 +185,67 @@ public sealed class LocalHttpServer : IAsyncDisposable
             await WriteJsonAsync(stream, 400, "Bad Request", new { error = "Invalid JSON" }, cancellationToken);
         }
     }
+
+    private async Task HandleStateAsync(NetworkStream stream, string body, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<StateRequest>(body, _jsonOptions);
+            if (request is null)
+            {
+                await WriteJsonAsync(stream, 400, "Bad Request", new { error = "Invalid request" }, cancellationToken);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Repo))
+            {
+                throw new NotificationValidationException("repo is required");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.SessionId))
+            {
+                throw new NotificationValidationException("sessionId is required");
+            }
+
+            if (request.State is not { } state)
+            {
+                throw new NotificationValidationException("state is required");
+            }
+
+            var parsed = ParseState(state);
+            await _sink.ReportStateAsync(
+                new StateReportRequest(request.Repo, request.SessionId, parsed, request.Seq, request.App, request.ParentSessionId),
+                cancellationToken);
+            await WriteJsonAsync(stream, 202, "Accepted", new { status = "accepted" }, cancellationToken);
+        }
+        catch (NotificationValidationException ex)
+        {
+            await WriteJsonAsync(stream, 400, "Bad Request", new { error = ex.Message }, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            await WriteJsonAsync(stream, 400, "Bad Request", new { error = "Invalid JSON" }, cancellationToken);
+        }
+    }
+
+    private static AgentSessionState ParseState(string state) => state.ToLowerInvariant() switch
+    {
+        "working" => AgentSessionState.Working,
+        "blocked" => AgentSessionState.Blocked,
+        "done" => AgentSessionState.Done,
+        "error" => AgentSessionState.Error,
+        "idle" => AgentSessionState.Idle,
+        _ => throw new NotificationValidationException("state must be one of: working, blocked, done, error, idle")
+    };
+
+    // Nullable State distinguishes a missing "state" field from an explicit "idle".
+    private sealed record StateRequest(
+        string? Repo,
+        string? SessionId,
+        string? State = null,
+        long? Seq = null,
+        string? App = null,
+        string? ParentSessionId = null);
 
     private static async Task<HttpRequest?> ReadRequestAsync(NetworkStream stream, CancellationToken cancellationToken)
     {

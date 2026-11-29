@@ -1,5 +1,5 @@
-using System.Windows;
 using System.IO;
+using System.Windows;
 using WinNtf.Core;
 using WinNtf.Server;
 
@@ -9,13 +9,16 @@ public partial class App : System.Windows.Application
 {
     private SingleInstanceGuard? _singleInstance;
     private LocalHttpServer? _server;
+    private DockPresenter? _presenter;
     private TrayController? _tray;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        _singleInstance = new SingleInstanceGuard();
+        var envConfigPath = Environment.GetEnvironmentVariable("WIN_NTF_CONFIG_PATH");
+        var isolated = !string.IsNullOrWhiteSpace(envConfigPath);
+        _singleInstance = new SingleInstanceGuard(isolated ? envConfigPath!.Trim() : null);
         if (!_singleInstance.IsPrimaryInstance)
         {
             Shutdown();
@@ -27,28 +30,33 @@ public partial class App : System.Windows.Application
             Directory.SetCurrentDirectory(Path.GetDirectoryName(CurrentExecutablePath())!);
 
             var configPath = AppConfigStore.DefaultPath();
-            var config = new AppConfigStore(configPath).LoadOrCreate();
-            new RegistryStartupManager().SetEnabled(config.StartOnLogin, CurrentExecutablePath());
+            var configStore = new AppConfigStore(configPath);
+            var config = configStore.LoadOrCreate();
+            if (!isolated)
+            {
+                new RegistryStartupManager().SetEnabled(config.StartOnLogin, CurrentExecutablePath());
+            }
 
-            var sink = new PopupPresenter(config.MaxVisible);
+            _presenter = new DockPresenter(config, configStore);
             _server = new LocalHttpServer(
                 new LocalHttpServerOptions(config.Port),
                 new NotificationNormalizer(),
-                sink);
+                _presenter);
             _ = _server.StartAsync();
 
             _tray = new TrayController(
                 config,
                 configPath,
-                () => _ = sink.ShowAsync(new NormalizedNotification(
+                () => _ = _presenter.ShowAsync(new NormalizedNotification(
                     "win-ntf",
                     "Local notifier is alive",
                     NotificationVariant.Success,
                     NotificationNormalizer.DefaultColorFor(NotificationVariant.Success),
                     NotificationNormalizer.DefaultDurationMs,
                     config.DefaultPosition,
-                    Persistent: false), CancellationToken.None),
-                DismissAllPopups,
+                    Persistent: false,
+                    Repo: "win-ntf"), CancellationToken.None),
+                () => _presenter?.DismissAll(),
                 Shutdown);
         }
         catch (Exception ex)
@@ -60,6 +68,7 @@ public partial class App : System.Windows.Application
     protected override async void OnExit(ExitEventArgs e)
     {
         _tray?.Dispose();
+        _presenter?.Dispose();
         _singleInstance?.Dispose();
 
         if (_server is not null)
@@ -67,19 +76,10 @@ public partial class App : System.Windows.Application
             await _server.DisposeAsync();
         }
 
-
         base.OnExit(e);
     }
 
     private static string CurrentExecutablePath() =>
         Environment.ProcessPath
         ?? throw new InvalidOperationException("Cannot resolve current executable path");
-
-    private static void DismissAllPopups()
-    {
-        foreach (var window in Current.Windows.OfType<PopupWindow>().ToList())
-        {
-            window.Close();
-        }
-    }
 }

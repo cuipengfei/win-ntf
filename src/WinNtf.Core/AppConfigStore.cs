@@ -47,6 +47,12 @@ public sealed class AppConfigStore
 
     public static string DefaultPath()
     {
+        var envPath = Environment.GetEnvironmentVariable("WIN_NTF_CONFIG_PATH");
+        if (!string.IsNullOrWhiteSpace(envPath))
+        {
+            return envPath.Trim();
+        }
+
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         return Path.Combine(appData, "win-ntf", "config.json");
     }
