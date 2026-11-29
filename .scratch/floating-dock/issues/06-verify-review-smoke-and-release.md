@@ -17,3 +17,5 @@
 全量编译、86 项 .NET 单元测试、23 项 Bun 单元测试及 3 个契约脚本全部通过；双轴 Code Review 发现的问题全部修复。Windows 11 Build 26300 真机冒烟全部通过：`winNtfTookFocusCount=0`、`owner=0`、`exStyle=0x08080088`；展开态 `132x240` 自动收缩为 `74x199`；两边 96-DPI 导出图像完整无裁剪。
 
 跨虚拟桌面验证：对本机 4 个虚拟桌面及隔离 Dock HWND 实测 owner=0、exStyle=0x08080088、IsWindowOnCurrentVirtualDesktop=True、DWMWA_CLOAKED=0（与系统跨桌面工具栏同级豁免虚拟桌面遮蔽）。
+
+真实虚拟桌面切换测试：从 7b64abb5-0ec0-416c-b765-851d1755ad0a 切换到 ff57929e-9198-4153-b626-4101e069ef65 再恢复原桌面，隔离 Dock (HWND 6033234) 在两个虚拟桌面上均满足 visible=true、cloaked=0、WindowFromPoint/GetAncestor(GA_ROOT)=6033234（matchesDock=true）。
