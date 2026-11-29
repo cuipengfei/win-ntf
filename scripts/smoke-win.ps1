@@ -24,6 +24,9 @@ public static class WinNtfSmokeWindows {
   public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
   [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+
+  [DllImport("user32.dll")]
   public static extern bool IsWindowVisible(IntPtr hWnd);
 
   [DllImport("user32.dll")]
@@ -75,24 +78,26 @@ function Wait-VisiblePopup([int]$ProcessId) {
   for ($i = 0; $i -lt 40; $i++) {
     $windows = [WinNtfSmokeWindows]::VisibleWindowsForProcess([uint32]$ProcessId, "win-ntf")
     if ($windows.Count -gt 0) {
-      Write-Host "Visible popup detected: $($windows[0])"
-      return
+      Write-Host "Visible dock detected: $($windows[0])"
+      return $windows[0]
     }
 
     Start-Sleep -Milliseconds 250
   }
 
-  throw "visible win-ntf popup did not appear before screenshot"
+  throw "visible win-ntf dock did not appear before timeout"
 }
 
 if (-not (Test-Path $ExePath)) {
   throw "win-ntf executable not found: $ExePath"
 }
 
+$foregroundBefore = [WinNtfSmokeWindows]::GetForegroundWindow()
 $process = Start-Process -FilePath $ExePath -PassThru
 try {
   $healthUrl = "http://127.0.0.1:$Port/health"
   $notifyUrl = "http://127.0.0.1:$Port/notify"
+  $stateUrl = "http://127.0.0.1:$Port/state"
 
   $ready = $false
   for ($i = 0; $i -lt 30; $i++) {
@@ -117,8 +122,23 @@ try {
     throw "notify endpoint returned $($response.StatusCode), expected 202"
   }
 
+  $seq = 0
+  foreach ($state in @("working", "blocked")) {
+    $seq++
+    $stateBody = @{ repo = "win-ntf-smoke"; sessionId = "smoke-session"; seq = $seq; app = "smoke"; state = $state } | ConvertTo-Json -Compress
+    $stateResponse = Invoke-WebRequest -UseBasicParsing -Uri $stateUrl -Method Post -ContentType "application/json" -Body $stateBody -TimeoutSec 5
+    if ($stateResponse.StatusCode -ne 202) {
+      throw "state $state endpoint returned $($stateResponse.StatusCode), expected 202"
+    }
+  }
+
+  $dockWindow = Wait-VisiblePopup $process.Id
+  $foregroundAfter = [WinNtfSmokeWindows]::GetForegroundWindow()
+  if ($foregroundAfter -ne $foregroundBefore -and $foregroundAfter -eq $dockWindow) {
+    throw "win-ntf dock took foreground focus"
+  }
+
   if ($ScreenshotPath -ne "") {
-    Wait-VisiblePopup $process.Id
     Save-Screenshot $ScreenshotPath
     if (-not (Test-Path $ScreenshotPath)) {
       throw "screenshot was not created: $ScreenshotPath"
@@ -129,7 +149,7 @@ try {
     Write-Host "Screenshot saved to $ScreenshotPath"
   }
 
-  Write-Host "PASS health and notify smoke test. Visually confirm tray icon and popup appeared."
+  Write-Host "PASS health, notify, state and foreground smoke test. Visually confirm tray icon and dock appeared."
 } finally {
   if (-not $process.HasExited) {
     try { $process.CloseMainWindow() | Out-Null } catch { }

@@ -10,7 +10,7 @@
   - 不照搬：Browser Notification UI。
 
 - `openspec/specs/desktop-notify-wpf/spec.md`
-  - WPF popup 规格：跨虚拟桌面、420x105、圆角、阴影、左侧颜色条、自动关闭、点击关闭。
+  - 历史 WPF 窗口规格，仅作背景；当前界面以 Floating Dock 设计为准。
 
 - `openspec/changes/archive/2026-05-04-upgrade-desktop-notify-wpf/design.md`
   - WPF + Win32 style 思路：`WS_EX_TOOLWINDOW`、移除 `WS_EX_APPWINDOW`。

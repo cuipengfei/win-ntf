@@ -1,140 +1,78 @@
 # win-ntf
 
-`win-ntf` 是一个 Windows 本地桌面通知程序，目标是给 coding agent hooks 提供可靠、可自定义、无需远程服务器的通知通道。
-
-核心链路：
+`win-ntf` 是 Windows 本地桌面通知程序。它将 coding agent 的提醒和会话状态汇集到一个自绘 **Floating Dock**，无需远程服务。
 
 ```text
-agent hook -> POST http://127.0.0.1:<port>/notify -> WPF custom popup
+Agent hooks -> POST http://127.0.0.1:<port>/notify ┐
+OMP 扩展    -> POST http://127.0.0.1:<port>/state  ┴-> Floating Dock
 ```
 
-## 目标
+服务只监听 `127.0.0.1`，默认端口为 `9876`。同一仓库的事件汇集到一个项目图标，数字红点表示尚未到期的提醒。Dock 静默后自动收缩，提醒独立到期；活跃会话保持图标可见。拖动可吸附屏幕四边，点击可收为贴边短条，再次点击恢复。程序不抢占前台焦点，并在全屏或演示时暂时隐藏。
 
-- 本机运行，不依赖远程服务。
-- 只监听 loopback 地址。
-- 通过 local HTTP call 接收通知。
-- 使用 WPF 自绘 popup，不使用 Windows Toast 或 Browser Notification 作为主 UI。
-- 支持可测试的 payload normalization、位置计算和通知队列。
-- 提供最小 system tray：显示运行状态、测试通知、打开配置目录、退出。
-- 默认写入当前用户开机/登录自启动项，配置在 `%APPDATA%/win-ntf/config.json`；`maxVisible` 默认 `10`。
+托盘菜单提供测试通知、打开配置、清除提醒和退出。默认开启当前用户登录自启动。
 
-## 非目标
+## 下载与运行
 
-- 不做 WebView2。
-- 不做 Electron / Tauri。
-- 不做远程 push notification。
-- 不要求浏览器页面常驻。
-- 初版不支持局域网调用。
-- 不做 token auth；安全边界是只监听 `127.0.0.1`。
+在 [GitHub Releases](https://github.com/cuipengfei/win-ntf/releases) 页面选择带有 `win-ntf-win-x64.7z` 附件的版本，下载并解压后运行 `win-ntf.exe`。自包含压缩包不要求单独安装 .NET。若 Release 暂无附件，可从成功的 [GitHub Actions 构建](https://github.com/cuipengfei/win-ntf/actions/workflows/build-windows.yml)下载 `win-ntf-win-x64` artifact。
 
-## 本地开发验证
+启动后可通过托盘查看运行状态。默认配置文件位于 `%APPDATA%/win-ntf/config.json`。
+
+## 本地开发与发布
 
 ```bash
 export PATH="$HOME/.dotnet:$PATH"
 make build
 make test
+make publish-self-contained       # dist/win-ntf-self-contained，无需预装 .NET
+make publish-framework-dependent  # dist/win-ntf-framework-dependent，需安装匹配的 .NET 运行时
 ```
 
-## 发布方式
-
-仓库提供两种 Windows x64 发布产物：
-
-```bash
-make publish-self-contained       # 输出 dist/win-ntf-self-contained，目标机无需预装 .NET
-make publish-framework-dependent  # 输出 dist/win-ntf-framework-dependent，目标机需预装 .NET Desktop Runtime + ASP.NET Core Runtime
-```
-
-`self-contained` 体积更大，适合直接发给没有 .NET 的 Windows 机器。`framework-dependent` 体积更小，只适合已安装匹配 .NET Desktop Runtime **和 ASP.NET Core Runtime** 的机器；本程序用 WPF 显示 popup，同时用 Kestrel 提供本地 HTTP 端点，所以两个 shared runtime 都需要。
-
-`scripts/package-win-x64.ps1` 仍保留为压缩包入口：它显式执行 self-contained win-x64 publish，输出 `dist/win-ntf/` 并打包成 `dist/win-ntf-win-x64.7z`，供 CI artifact 使用。
-
+仓库的 framework-dependent 发布说明要求 .NET Desktop Runtime 和 ASP.NET Core Runtime。Windows 上也可运行 `./scripts/package-win-x64.ps1`，生成自包含 `dist/win-ntf-win-x64.7z`；打包需要 PowerShell 和 7-Zip。
 
 ## 配置
-
-配置文件位于 `%APPDATA%/win-ntf/config.json`：
 
 ```json
 {
   "port": 9876,
   "startOnLogin": true,
   "defaultPosition": "TopRight",
-  "maxVisible": 10
+  "maxVisible": 10,
+  "dockAnchor": null,
+  "shrinkSeconds": 8,
+  "retentionSeconds": 30,
+  "staleSessionSeconds": 120,
+  "repoOverrides": null
 }
 ```
 
-- `port`: loopback HTTP 端口，默认 `9876`。
-- `startOnLogin`: 是否写入当前用户登录自启动，默认 `true`。
-- `defaultPosition`: 默认 popup 位置，`TopRight | BottomRight | Center`。
-- `maxVisible`: 同屏最多可见 popup 数量，默认 `10`；满载时新通知会顶掉最早的 popup，而不是丢弃新通知。
-- 仍在显示的完全相同通知会被去重：已有 popup 重置倒计时并移到栈顶，不会重复开新窗口。
+`maxVisible` 限制显示的仓库数，超出时显示 `+N`；`dockAnchor` 保存拖动后的显示器、吸附边和沿边位置。其他配置与请求字段见 [API 文档](docs/api.md)。
 
-## Windows 真实 smoke test
+## Windows 冒烟检查
 
-对 `make publish-*` 生成的目录，进入对应目录后运行：
+进入发布目录或解压目录后运行：
 
 ```powershell
-.\smoke-win.ps1 -ExePath .\win-ntf.exe -ScreenshotPath .\smoke.png -DurationMs 15000
+.\smoke-win.ps1 -ExePath .\win-ntf.exe -ScreenshotPath .\smoke.png
 ```
 
-解压 `win-ntf-win-x64.7z` 后同样可以在解压目录运行这条命令。脚本会启动程序、等待 `/health` 返回 `ok`、发送 `/notify`、确认当前进程出现可见 `win-ntf` popup 后截图，并在结束时关闭本次启动的进程。`DurationMs` 可调长弹窗停留时间，避免截图太晚错过 popup。`-RemoveTempDir` 只会删除 exe 所在且目录名匹配 `wnt-*` 的测试临时目录；正式 `dist/win-ntf-*` 发布目录不会被它删除。
+脚本启动程序，检查 `/health`、`/notify` 和 `/state`，确认当前进程的 Dock 可见且没有抢占前台焦点，保存截图并清理本次启动的进程。`-DurationMs` 是兼容性通知参数，不改变 Dock 的计时。`-RemoveTempDir` 只删除 exe 所在且目录名匹配 `wnt-*` 的测试临时目录。
 
-也可以手动启动 `win-ntf.exe`。启动后，托盘应显示 `win-ntf alive on 127.0.0.1:9876`。
+也可手动发送请求：
 
 ```bash
 curl http://127.0.0.1:9876/health
-
 curl -X POST http://127.0.0.1:9876/notify \
   -H 'Content-Type: application/json' \
-  -d '{"title":"test","text":"hello from hook","variant":"success"}'
-```
-
-验收：
-
-- `/health` 返回 `ok`。
-- `/notify` 弹出 WPF popup。
-- popup 使用 variant/color，按位置显示，并按 `durationMs` 自动关闭。
-- tray 菜单可发送测试通知、打开配置目录、退出程序。
-- 退出后端口释放。
-
-## 发布包
-
-GitHub Actions workflow：`.github/workflows/build-windows.yml`
-
-产物：
-
-```text
-win-ntf-win-x64.7z
-```
-
-手动本地发布（需要 Windows + PowerShell + 7-Zip）：
-
-```powershell
-./scripts/package-win-x64.ps1
-```
-
-发布脚本会执行 self-contained single-file publish，所以目标 Windows 机器不需要单独安装 .NET Desktop Runtime。
-
-## API
-
-### `GET /health`
-
-返回：
-
-```text
-ok
-```
-
-### `POST /notify`
-
-```bash
-curl -X POST http://127.0.0.1:9876/notify \
+  -d '{"repo":"win-ntf","text":"hello from hook","variant":"success"}'
+curl -X POST http://127.0.0.1:9876/state \
   -H 'Content-Type: application/json' \
-  -d '{"title":"✅ win-ntf","text":"Task completed","variant":"success"}'
+  -d '{"repo":"win-ntf","sessionId":"example","state":"working","seq":1}'
 ```
 
-更多设计见：
+检查 `/health` 返回 `ok`，两个 POST 均返回 `202`，Dock 显示对应仓库；退出程序后端口应释放。拖动、四边吸附、短条恢复、虚拟桌面和全屏退让需要在 Windows 主机上交互检查。
 
-- `docs/architecture.md`
-- `docs/api.md`
-- `docs/agent-integrations.md`
-- `.omx/plans/win-ntf-local-http-wpf-plan.md`
+## 更多资料
+
+- [API 与配置](docs/api.md)
+- [架构](docs/architecture.md)
+- [Agent 集成与 OMP 扩展](docs/agent-integrations.md)

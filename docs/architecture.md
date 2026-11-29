@@ -1,46 +1,31 @@
 # 架构说明
 
-## 组件
+`win-ntf` 用一个自绘 **Floating Dock** 集中呈现仓库提醒与会话状态。术语见 [GLOSSARY.md](../GLOSSARY.md)，设计决定见 [ADR 0001](adr/0001-single-floating-dock-and-auto-decay-badges.md)。
 
-1. `WinNtf.App`
-   - WPF 桌面进程。
-   - 负责 popup window 和 UI dispatch。
-   - 使用最小 system tray 生命周期：显示 alive 状态、提供测试通知/打开配置/退出菜单。
-   - 通过当前用户的 Windows Run key 支持登录后自启动，用于覆盖机器重启后的常驻需求。
+## 组件与数据流
 
-2. `WinNtf.Server`
-   - 本地 HTTP server。
-   - 只绑定 `127.0.0.1`。
-   - 提供 `GET /health` 与 `POST /notify`。
-   - 安全边界是 loopback-only、payload size limit 和队列/频率限制；不增加 token auth。
-
-3. `WinNtf.Core`
-   - 纯业务逻辑。
-   - 包含通知 payload、normalizer、queue、position calculation、config load/save。
-   - 不引用 WPF，便于单元测试。
-
-## 数据流
+- `WinNtf.Server`：`LocalHttpServer` 只绑定 `127.0.0.1`，提供 `/health`、`/notify` 和 `/state`，限制请求体大小并校验输入。
+- `WinNtf.Core`：`NotificationNormalizer` 处理通知，`DockStateStore` 聚合仓库、会话和提醒；`DockPositionCalculator` 计算四边吸附位置；`RepoVisualResolver` 分配图标与颜色。核心逻辑不依赖 WPF。
+- `WinNtf.App`：`DockPresenter` 实现服务端 sink，将状态快照交给唯一的 `DockWindow`，并负责计时、锚点保存、屏幕变化和全屏退让。托盘菜单提供测试、打开配置、清除和退出操作。
 
 ```text
-agent hook
-  -> POST /notify
-  -> LocalHttpServer
-  -> NotificationNormalizer
-  -> NotificationQueue
-  -> WPF PopupPresenter
+Agent hooks       -> POST /notify -> NotificationNormalizer ┐
+OMP 本地扩展      -> POST /state  ---------------------------┤
+                                                       DockStateStore
+                                                            │ 快照
+                                                       DockPresenter
+                                                            │
+                                                       DockWindow
 ```
 
-## 设计取舍
+## 状态与显示
 
-- WPF 原生 UI 足以实现圆角、阴影、左侧颜色条、Topmost、不抢焦点等行为；因此初版不引入 WebView2。
-- 旧 prompts repo 的 Browser Notification/SSE 方案提供了 HTTP 端点与自启动思路，但 UI 不符合本项目目标。
-- 旧 prompts repo 的 FileWatcher/WPF 方案提供了 WPF popup 与 Win32 style 经验；本项目保留 UI 思路，通信层改成本地 HTTP。
+每个仓库在 Dock 中对应一个 **Repo Owner**；提醒数量显示为 **Event Badge**（数字红点），通知正文不显示。每条提醒独立到期；相同 `/notify` 请求再次到达时也会增加一条提醒。静默 `shrinkSeconds` 后展开态收缩为图标栏；没有提醒且没有活跃会话时隐藏。
 
+根会话进入 `blocked`、`done` 或 `error` 会增加一条提醒。`working` 与 `blocked` 会话维持仓库图标，重复状态用于刷新活动时间。子会话不增加红点；过期的活跃会话按配置回收。紧急仓库优先显示，超过 `maxVisible` 的仓库以 `+N` 显示数量。托盘左键或 `Dismiss all notifications` 会清除提醒与追踪会话；活跃会话可在下次报告时重新出现。
 
-## Popup slot policy
+## 窗口与定位
 
-`WinNtf.Core.NotificationSlotQueue` 负责可见槽位分配。默认可见上限来自 `AppConfig.MaxVisible = 10`，`WinNtf.App.App` 启动时把该配置传入 `PopupPresenter`。
+应用使用 Per-Monitor V2 DPI 感知。拖动松开后，`DockPositionCalculator` 按显示器工作区选择最近的上、下、左或右边并保存锚点。左右边纵向排列，上下边横向排列；显示器或 DPI 变化时重新计算位置。左键点击 Dock 可收为贴边 **Edge Bar**，再次点击恢复；短条显示期间计时继续运行。
 
-当可见 popup 已满时，`PopupPresenter` 调用 `AcquireDroppingOldest()` 获取新 lease：队列关闭最早的 popup，给新通知复用同一 slot。lease 带 generation；旧 popup 的关闭回调如果晚到，只能释放匹配 generation 的 slot，避免 stale callback 把新 popup 的槽位释放掉。
-
-`PopupPresenter` 还会用 `NotificationDisplayKey` 去重仍可见的相同通知。key 由 `title`、`text`、`variant`、`color`、`position` 组成，不包含 `durationMs` / `persistent`；重复通知会复用原 popup、重置倒计时，并调用 `BumpToNewest()` 让该 popup 在 drop 顺序里变成最新。UI 层会重新排列当前可见窗口，把重复项移到栈顶。
+`DockWindow` 通过 `WM_MOUSEACTIVATE`、不激活的扩展样式和 `SetWindowPos` 保持前台焦点。`SHQueryUserNotificationState` 报告忙碌、全屏、演示或用户不在时，Dock 暂时隐藏，计时继续；系统恢复后重新显示。虚拟桌面切换、实际拖动和全屏行为仍需在 Windows 主机上验收。

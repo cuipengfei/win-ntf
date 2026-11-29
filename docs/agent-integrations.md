@@ -1,6 +1,6 @@
 # Agent hooks 集成
 
-`win-ntf` 的集成面很小：coding agent 在需要用户注意时，向本机 `http://127.0.0.1:9876/notify` 发送 JSON。
+`win-ntf` 在一个 Floating Dock 中按仓库归组本地 agent 事件。Hook 可使用 `POST /notify`；OMP 扩展通过 `POST /state` 上报会话状态。
 
 ## 共同约定
 
@@ -24,9 +24,23 @@
 }
 ```
 
-`durationMs: 90000` 会让 agent hook 通知默认停留 90 秒；如需手动关闭，可在 popup 右上角点击 `×`。不要为这些 hook 发送 `persistent: true`，否则通知不会自动关闭。
+每次 `/notify` 请求都会为对应仓库增加一条独立计时的提醒，相同请求也一样。静默 `shrinkSeconds` 后 Dock 自动收缩；每条红点从对应提醒到达时开始计时，在 `shrinkSeconds` + `retentionSeconds` 后独立到期，而非从最近一次收缩开始计时。`durationMs` 保留用于兼容，不能改变这些计时。通知正文不显示；`repo` 可选，省略时使用 `title` 归并仓库。点击 Dock 可收为 Edge Bar，再次点击恢复。
 
-如果同一个仍可见通知再次到达，`win-ntf` 会复用已有 popup：不新建第二个窗口，重置倒计时，并把该 popup 移到栈顶。重复判断使用 `title`、`text`、`variant`、`color`、`position`；`durationMs` 不参与重复判断。
+## OMP
+
+扩展源码位于 `examples/omp-extension/win-ntf-notify.ts`，请按照宿主的配置方式将其加载为本地 OMP 扩展。扩展向 `http://127.0.0.1:${WIN_NTF_PORT:-9876}/state` 发送状态，仅处理主 UI 会话，并排除 `OMPCODE=1`。仓库名从 Git 主工作树解析（包括 linked worktree），无法解析时回退到目录名。
+
+`working` 和 `blocked` 状态每 30 秒发送心跳；报告按 FIFO 顺序发送，并使用每个会话独立的 `seq`。服务离线时请求不会中断会话。
+
+| 事件 | 状态 |
+| --- | --- |
+| start / turn | `working` |
+| 提问 / 审批 / 计划审阅 | `blocked`；等待解除后，若会话活跃且没有其他等待，则恢复 `working` |
+| `agent_end` | `done` 或 `error`；有后续继续执行或异步工作时除外 |
+| 重试失败 | `error` |
+| 会话切换 / 关闭 | `idle` |
+
+详见 [API](api.md)。
 
 ## opencode
 
@@ -272,7 +286,7 @@ chmod +x ~/.claude/hooks/win-ntf-notify.sh
 }
 ```
 
-注意：`Notification` 的 `idle_prompt` 在实测中不能可靠代表“Claude 已经等待用户输入”；`Stop` 更接近这个语义。如果你同时配置 `Notification` 的 `idle_prompt` 和 `Stop`，可能会收到重复 idle；`win-ntf` 会去重，但更推荐只保留 `Stop` idle。
+注意：`Notification` 的 `idle_prompt` 在实测中不能可靠代表“Claude 已经等待用户输入”；`Stop` 更接近这个语义。如果同时配置 `idle_prompt` 和 `Stop`，每次上报都会产生独立的红点事件；建议只保留 `Stop` 用于 idle。
 
 验证：
 
@@ -443,4 +457,4 @@ curl -X POST http://127.0.0.1:9876/notify \
   -d '{"title":"hook test","text":"hello from agent hook","variant":"info","durationMs":90000}'
 ```
 
-如果你连发两次完全相同 payload，应只看到一个 popup 被刷新/移到栈顶，而不是两个重复 popup。
+连续发送两次时，同一个 Repo Owner 的红点会增加两次；两条提醒分别计时并到期。

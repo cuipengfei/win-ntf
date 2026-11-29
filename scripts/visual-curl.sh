@@ -12,10 +12,8 @@ send() {
     -d "$payload" | sed -n '1,8p'
 }
 
-send "info top-right, 30s" '{"title":"ℹ️ 30s Info","text":"Has an × close button; should not steal focus.","variant":"info","position":"top-right","durationMs":30000}'
+send "win-ntf info badge event" '{"repo":"win-ntf","title":"ℹ️ Info","text":"Info badge event grouped under win-ntf.","variant":"info"}'
 sleep 0.7
-send "success bottom-right, 30s" '{"title":"✅ Bottom Right","text":"Kebab-case position: bottom-right.","variant":"success","position":"bottom-right","durationMs":30000}'
+send "win-ntf success badge event" '{"repo":"win-ntf","title":"✅ Success","text":"Separate success badge event grouped under win-ntf.","variant":"success"}'
 sleep 0.7
-send "error top-right, 45s" '{"title":"❌ Error","text":"Long-lived error style; close with × whenever you want.","variant":"error","position":"top-right","durationMs":45000}'
-sleep 0.7
-send "persistent center" '{"title":"📌 Persistent Center","text":"persistent=true; should stay until you click ×.","variant":"warning","position":"center","persistent":true}'
+send "another-repo error badge event" '{"repo":"another-repo","title":"❌ Error","text":"Error badge event grouped under another-repo.","variant":"error"}'

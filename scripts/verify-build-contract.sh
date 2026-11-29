@@ -55,6 +55,6 @@ grep -q -- '-ScreenshotPath' .github/workflows/build-windows.yml \
   || fail 'Windows workflow smoke must capture screenshots'
 
 grep -q -- '-DurationMs' .github/workflows/build-windows.yml \
-  || fail 'Windows workflow smoke must extend popup duration'
+  || fail 'Windows workflow smoke must pass the DurationMs compatibility parameter'
 
 printf 'PASS build contract\n'

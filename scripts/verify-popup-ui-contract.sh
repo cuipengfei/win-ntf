@@ -4,61 +4,100 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-xaml="src/WinNtf.App/PopupWindow.xaml"
-code="src/WinNtf.App/PopupWindow.xaml.cs"
+xaml="src/WinNtf.App/DockWindow.xaml"
+code="src/WinNtf.App/DockWindow.xaml.cs"
+native="src/WinNtf.App/NativeMethods.cs"
+manifest="src/WinNtf.App/app.manifest"
+smoke="scripts/smoke-win.ps1"
 
 fail() {
   printf 'FAIL %s\n' "$1" >&2
   exit 1
 }
 
-grep -q 'TextOptions.TextFormattingMode="Display"' "$xaml" \
-  || fail 'popup must enable display text formatting'
+# --- DockWindow.xaml: zero-focus floating dock window baseline -------------
 
-grep -q 'TextOptions.TextRenderingMode="ClearType"' "$xaml" \
-  || fail 'popup must enable ClearType text rendering'
+grep -q 'WindowStyle="None"' "$xaml" \
+  || fail 'dock window must be borderless (WindowStyle="None")'
 
-grep -q 'x:Name="StateBorder"' "$xaml" \
-  || fail 'popup must expose state-colored border'
+grep -q 'AllowsTransparency="True"' "$xaml" \
+  || fail 'dock window must allow transparency'
 
-grep -q 'x:Name="IconContainer"' "$xaml" \
-  || fail 'popup icon must have a container'
+grep -q 'ResizeMode="NoResize"' "$xaml" \
+  || fail 'dock window must forbid resizing (enables true Edge Bar sizes)'
 
-grep -q '<Style TargetType="Button"' "$xaml" \
-  || fail 'close button must have hover styling'
+grep -q 'ShowActivated="False"' "$xaml" \
+  || fail 'dock window must never activate on show'
 
-grep -q 'EventTrigger RoutedEvent="Window.Loaded"' "$xaml" \
-  || fail 'popup must have a lightweight loaded animation'
+grep -q 'Topmost="True"' "$xaml" \
+  || fail 'dock window must stay topmost'
 
-grep -q '<Grid.ColumnDefinitions>' "$xaml" \
-  || fail 'popup content must use a column grid layout'
+grep -q 'Title="win-ntf"' "$xaml" \
+  || fail 'dock window must keep the "win-ntf" title used by the smoke probe'
 
-grep -q 'BorderThickness="1"' "$xaml" \
-  || fail 'popup card must use a light border treatment'
-
-if grep -q 'Width="5" HorizontalAlignment="Left"' "$xaml"; then
-  fail 'popup must not keep the old 5px accent bar layout'
+if grep -q '<Button' "$xaml"; then
+  fail 'dock window must not contain buttons (no legacy close control)'
 fi
 
-grep -q 'BlurRadius="12"' "$xaml" \
-  || fail 'popup shadow blur must be reduced'
+if grep -q 'TargetType="Button"' "$xaml"; then
+  fail 'dock window must not keep legacy close button styling'
+fi
 
-grep -q 'Opacity="0.25"' "$xaml" \
-  || fail 'popup shadow opacity must be reduced'
+# --- DockWindow.xaml.cs: activation-safe window procedure -----------------
 
-grep -q 'FontSize="12"' "$xaml" \
-  || fail 'popup body text must use 12px font size'
+grep -q 'WM_MOUSEACTIVATE' "$code" \
+  || fail 'dock window must intercept WM_MOUSEACTIVATE'
 
-grep -q 'Foreground="#9CA3AF"' "$xaml" \
-  || fail 'popup body text must use stable neutral gray'
+grep -q 'MA_NOACTIVATE' "$code" \
+  || fail 'dock window must answer clicks with MA_NOACTIVATE'
 
-grep -q 'StateBorder.BorderBrush = BrushFor(notification.Color)' "$code" \
-  || fail 'popup state border must follow notification color'
+grep -Eq 'NativeMethods\.MoveAndSizeWindow[[:space:]]*\(' "$code" \
+  || fail 'dock placement must call NativeMethods.MoveAndSizeWindow'
 
-grep -q 'IconContainer.Background = TintedBrushFor(notification.Color)' "$code" \
-  || fail 'popup icon container must follow notification color'
+grep -q 'SetWindowPos' "$code" \
+  || fail 'dock placement must use SetWindowPos'
 
-grep -q 'Variant = "success"' scripts/smoke-win.ps1 \
+grep -Eq 'NativeMethods\.MoveWindow[[:space:]]*\(' "$code" \
+  || fail 'dock placement must call NativeMethods.MoveWindow'
+
+grep -Eq 'NativeMethods\.SetToolWindowNoActivate[[:space:]]*\(' "$code" \
+  || fail 'dock window must call NativeMethods.SetToolWindowNoActivate'
+
+grep -q 'NativeMethods.IsLeftButtonDown' "$code" \
+  || fail 'dock drag polling must use NativeMethods.IsLeftButtonDown'
+
+if grep -q 'DragMove(' "$code"; then
+  fail 'dock window must never call Window.DragMove (it steals focus)'
+fi
+
+# --- NativeMethods.cs: zero-focus extended styles and input polling -------
+
+grep -q 'WS_EX_NOACTIVATE' "$native" \
+  || fail 'dock window must set WS_EX_NOACTIVATE'
+
+grep -q 'WS_EX_TOOLWINDOW' "$native" \
+  || fail 'dock window must set WS_EX_TOOLWINDOW'
+
+grep -q 'SetWindowPos' "$native" \
+  || fail 'native interop must expose SetWindowPos placement'
+
+grep -q 'GetAsyncKeyState' "$native" \
+  || fail 'zero-focus drag polling must use GetAsyncKeyState'
+
+grep -q 'SHQueryUserNotificationState' "$native" \
+  || fail 'fullscreen retreat must poll SHQueryUserNotificationState'
+
+# --- app.manifest: per-monitor DPI ----------------------------------------
+
+grep -q 'PerMonitorV2' "$manifest" \
+  || fail 'app manifest must declare PerMonitorV2 DPI awareness'
+
+# --- smoke script still probes the dock -----------------------------------
+
+grep -q 'Variant = "success"' "$smoke" \
   || fail 'smoke script must expose notification variant for UI screenshots'
+
+grep -q '/state' "$smoke" \
+  || fail 'smoke script must probe POST /state'
 
 printf 'PASS popup UI contract\n'
