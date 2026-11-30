@@ -1,5 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
-using WinNtf.Core;
 
 namespace WinNtf.App;
 
@@ -13,7 +14,7 @@ public sealed class SingleInstanceGuard : IDisposable
     {
         var mutexName = string.IsNullOrWhiteSpace(instanceKey)
             ? MutexName
-            : $@"Local\win-ntf-{RepoVisualResolver.ComputeHash(instanceKey):x8}";
+            : $@"Local\win-ntf-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(instanceKey)))}";
         _mutex = new Mutex(initiallyOwned: true, mutexName, out var createdNew);
         IsPrimaryInstance = createdNew;
     }

@@ -1,15 +1,10 @@
 # win-ntf
 
-`win-ntf` 是 Windows 本地桌面通知程序。它将 coding agent 的提醒和会话状态汇集到一个自绘 **Floating Dock**，无需远程服务。
+`win-ntf` 是 Windows 本地 agent 状态浮窗。一个自绘 **Floating Dock** 跨 Windows 虚拟桌面显示，每个打开的 agent 会话独立占一行：左侧 Herdr 风格状态圆点，右侧仓库名。同一仓库的多个会话分别显示。
 
-```text
-Agent hooks -> POST http://127.0.0.1:<port>/notify ┐
-OMP 扩展    -> POST http://127.0.0.1:<port>/state  ┴-> Floating Dock
-```
+服务只监听 `127.0.0.1`，默认端口 `9876`。OMP 扩展通过 `POST /state` 上报生命周期，其他 agent hooks 可继续通过 `POST /notify` 发送临时提醒。
 
-服务只监听 `127.0.0.1`，默认端口为 `9876`。同一仓库的事件汇集到一个项目图标，数字红点表示尚未到期的提醒。Dock 静默后自动收缩，提醒独立到期；活跃会话保持图标可见。拖动可吸附屏幕四边，点击可收为贴边短条，再次点击恢复。程序不抢占前台焦点，并在全屏或演示时暂时隐藏。
-
-托盘菜单提供测试通知、打开配置、清除提醒和退出。默认开启当前用户登录自启动。
+静默 8 秒后列表收缩。仍有运行或等待确认的会话时保留紧凑列表；全部会话空闲且显示保留期限结束后，收为极小贴边短条。没有会话时也保留短条，表示程序仍在运行。点击收起或展开，拖动吸附屏幕四边，全程不抢前台焦点。全屏、演示、锁屏期间临时退让。托盘菜单提供测试通知、打开配置、清除提醒和退出，默认开启当前用户登录自启动。
 
 ## 下载与运行
 
@@ -36,16 +31,14 @@ make publish-framework-dependent  # dist/win-ntf-framework-dependent，需安装
   "port": 9876,
   "startOnLogin": true,
   "defaultPosition": "TopRight",
-  "maxVisible": 10,
   "dockAnchor": null,
   "shrinkSeconds": 8,
   "retentionSeconds": 30,
-  "staleSessionSeconds": 120,
-  "repoOverrides": null
+  "staleSessionSeconds": 120
 }
 ```
 
-`maxVisible` 限制显示的仓库数，超出时显示 `+N`；`dockAnchor` 保存拖动后的显示器、吸附边和沿边位置。其他配置与请求字段见 [API 文档](docs/api.md)。
+`dockAnchor` 保存拖动后的显示器、吸附边和沿边位置。列表包含全部会话，超出当前屏幕空间时可滚动查看。其他配置与请求字段见 [API 文档](docs/api.md)。
 
 ## Windows 冒烟检查
 
@@ -55,7 +48,7 @@ make publish-framework-dependent  # dist/win-ntf-framework-dependent，需安装
 .\smoke-win.ps1 -ExePath .\win-ntf.exe -ScreenshotPath .\smoke.png
 ```
 
-脚本启动程序，检查 `/health`、`/notify` 和 `/state`，确认当前进程的 Dock 可见且没有抢占前台焦点，保存截图并清理本次启动的进程。`-DurationMs` 是兼容性通知参数，不改变 Dock 的计时。`-RemoveTempDir` 只删除 exe 所在且目录名匹配 `wnt-*` 的测试临时目录。
+脚本启动程序，检查 `/health`、`/notify` 和 `/state`，确认启动边条与双会话列表可见且没有抢占前台焦点，保存截图并清理本次启动的进程。`-DurationMs` 是兼容性通知参数，不改变 Dock 的计时。`-RemoveTempDir` 只删除 exe 所在且目录名匹配 `wnt-*` 的测试临时目录。
 
 也可手动发送请求：
 

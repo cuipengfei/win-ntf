@@ -199,6 +199,7 @@ describe("event lifecycle", () => {
     await tracker.flush();
 
     expect(stub.payloads.map((p) => p.state)).toEqual([
+      "idle", // session_start
       "working", // agent_start
       "working", // turn_start
       "blocked", // ask starts (count 1)
@@ -209,7 +210,7 @@ describe("event lifecycle", () => {
       "working", // approval resolved
       "done", // agent_end
     ]);
-    expect(stub.payloads.map((p) => p.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(stub.payloads.map((p) => p.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(stub.payloads.every((p) => p.app === "omp" && p.repo === "plain-project")).toBe(true);
     expect(stub.payloads.every((p) => p.sessionId === "sess-1")).toBe(true);
   });
@@ -224,7 +225,7 @@ describe("event lifecycle", () => {
     tracker.handle({ type: "tool_execution_start", toolCallId: "b1", toolName: "bash" }, ctx);
     tracker.handle({ type: "tool_execution_end", toolCallId: "b1", toolName: "bash" }, ctx);
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working"]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working"]);
   });
 
   test("auto_retry stays working; failure reports error; willContinue keeps working", async () => {
@@ -237,17 +238,17 @@ describe("event lifecycle", () => {
     tracker.handle({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 100, errorMessage: "429" }, ctx);
     tracker.handle({ type: "auto_retry_end", success: true, attempt: 1 }, ctx);
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working"]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working"]);
 
     tracker.handle({ type: "auto_retry_end", success: false, attempt: 2, finalError: "boom" }, ctx);
     tracker.handle({ type: "agent_end", willContinue: true, messages: [] }, ctx);
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "error"]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "error"]);
 
     // awaitingAsyncWork also keeps the session working (no done yet)
     tracker.handle({ type: "agent_end", awaitingAsyncWork: true, messages: [] }, ctx);
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "error"]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "error"]);
   });
 
   test("agent_end after an error turn reports error, normal reports done", async () => {
@@ -264,7 +265,7 @@ describe("event lifecycle", () => {
     tracker.handle({ type: "agent_start" }, ctx);
     tracker.handle({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] }, ctx);
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "error", "working", "done"]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "error", "working", "done"]);
   });
 
   test("OMPCODE=1 mutes every event", async () => {
@@ -303,7 +304,7 @@ describe("event lifecycle", () => {
     tracker.handle({ type: "session_start" }, { hasUI: true, cwd: plainDir });
     tracker.handle({ type: "agent_start" }, { hasUI: true, cwd: plainDir });
     await tracker.flush();
-    expect(stub.payloads.length).toBe(1);
+    expect(stub.payloads.length).toBe(2);
     expect(typeof stub.payloads[0].sessionId).toBe("string");
     expect((stub.payloads[0].sessionId as string).length).toBeGreaterThan(0);
   });
@@ -313,7 +314,7 @@ describe("event lifecycle", () => {
 // session_switch / session_shutdown
 // ---------------------------------------------------------------------------
 describe("session boundaries", () => {
-  test("session_switch: old idle then new idle, wait counter reset, new session works", async () => {
+  test("session_switch: old closed then new idle, wait counter reset, new session works", async () => {
     const stub = startStub();
     stubs.push(stub);
     const { tracker, timers } = makeTracker(stub);
@@ -330,17 +331,18 @@ describe("session boundaries", () => {
     await tracker.flush();
 
     expect(stub.payloads.map((p) => [p.sessionId, p.state])).toEqual([
+      ["sess-1", "idle"],
       ["sess-1", "working"],
       ["sess-1", "blocked"],
-      ["sess-1", "idle"],
+      ["sess-1", "closed"],
       ["sess-2", "idle"],
       ["sess-2", "working"], // proves blockedCount was reset
     ]);
-    expect(stub.payloads.map((p) => p.seq)).toEqual([1, 2, 3, 1, 2]);
-    expect(stub.payloads[3].repo).toBe("alpha-repo"); // re-resolved for the new cwd
+    expect(stub.payloads.map((p) => p.seq)).toEqual([1, 2, 3, 4, 1, 2]);
+    expect(stub.payloads[4].repo).toBe("alpha-repo"); // re-resolved for the new cwd
   });
 
-  test("session_branch: old idle then new idle, new session works", async () => {
+  test("session_branch: old closed then new idle, new session works", async () => {
     const stub = startStub();
     stubs.push(stub);
     const { tracker } = makeTracker(stub);
@@ -355,8 +357,9 @@ describe("session boundaries", () => {
     tracker.handle({ type: "agent_start" }, ctx2);
     await tracker.flush();
     expect(stub.payloads.map((p) => [p.sessionId, p.state])).toEqual([
-      ["sess-1", "working"],
       ["sess-1", "idle"],
+      ["sess-1", "working"],
+      ["sess-1", "closed"],
       ["sess-2", "idle"],
       ["sess-2", "working"],
     ]);
@@ -384,23 +387,29 @@ describe("session boundaries", () => {
     tracker.handle({ type: "agent_start" }, ctx2);
     await tracker.flush();
     expect(stub.payloads.map((p) => [p.sessionId, p.state])).toEqual([
-      ["sess-1", "working"],
       ["sess-1", "idle"],
+      ["sess-1", "working"],
+      ["sess-1", "closed"],
+      ["sess-2", "idle"],
       ["sess-2", "working"],
     ]);
   });
 
-  test("session_shutdown: heartbeat stopped, idle reported", async () => {
-    const stub = startStub();
+  test("session_shutdown: closed reported, heartbeat stopped for good", async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const stub = startStub({ gate });
     stubs.push(stub);
     const { tracker, timers } = makeTracker(stub);
     const ctx = makeCtx();
     tracker.handle({ type: "session_start" }, ctx);
     tracker.handle({ type: "agent_start" }, ctx);
-    tracker.handle({ type: "session_shutdown" }, ctx);
-    await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "idle"]);
+    const completion = tracker.handle({ type: "session_shutdown" }, ctx);
+    expect(completion).toBeInstanceOf(Promise);
+    release();
+    await completion;
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "closed"]);
     expect(timers.cleared).toBeGreaterThanOrEqual(1);
+    expect(timers.fn).toBeUndefined(); // closed never heartbeats again
   });
 });
 
@@ -424,9 +433,10 @@ describe("seq across process restarts", () => {
     await t2.flush();
 
     const seqs = stub.payloads.map((p) => p.seq as number);
-    expect(seqs.length).toBe(3);
-    expect(seqs[1]).toBeGreaterThan(seqs[0]);
-    expect(seqs[2]).toBeGreaterThan(seqs[1]);
+    expect(seqs.length).toBe(5);
+    for (let i = 1; i < seqs.length; i += 1) {
+      expect(seqs[i]).toBeGreaterThan(seqs[i - 1]);
+    }
   });
 });
 
@@ -434,7 +444,7 @@ describe("seq across process restarts", () => {
 // Heartbeat
 // ---------------------------------------------------------------------------
 describe("heartbeat", () => {
-  test("30s same-state heartbeat while working, merged when queued, stopped on done", async () => {
+  test("heartbeat starts at session_start idle, merges when queued, keeps beating after done", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const stub = startStub({ gate });
@@ -444,21 +454,25 @@ describe("heartbeat", () => {
     tracker.handle({ type: "session_start" }, ctx);
     tracker.handle({ type: "agent_start" }, ctx);
     expect(timers.ms).toBe(30_000);
-    expect(timers.started).toBe(1);
+    expect(timers.started).toBe(1); // already beating since idle: no restart
 
     timers.fn!(); // first heartbeat → queued (working request still in flight)
     timers.fn!(); // second heartbeat → merges into the queued heartbeat
     release();
     await tracker.flush();
     expect(stub.payloads.map((p) => [p.state, p.seq])).toEqual([
-      ["working", 1],
+      ["idle", 1],
       ["working", 2],
+      ["working", 3],
     ]);
 
     tracker.handle({ type: "agent_end", messages: [] }, ctx);
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "working", "done"]);
-    expect(timers.cleared).toBe(1);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "working", "done"]);
+    expect(timers.cleared).toBe(0); // done is still open: keep-alive continues
+    timers.fn!(); // done heartbeat
+    await tracker.flush();
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "working", "done", "done"]);
   });
 
   test("heartbeat mirrors blocked state", async () => {
@@ -474,7 +488,7 @@ describe("heartbeat", () => {
     timers.fn!();
     release();
     await tracker.flush();
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "blocked", "blocked"]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "blocked", "blocked"]);
   });
 });
 
@@ -497,30 +511,55 @@ describe("outbound queue", () => {
     release();
     await tracker.flush();
 
-    expect(stub.payloads.map((p) => p.state)).toEqual(["working", "blocked", "working", "done"]);
-    expect(stub.payloads.map((p) => p.seq)).toEqual([1, 2, 3, 4]);
+    expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working", "blocked", "working", "done"]);
+    expect(stub.payloads.map((p) => p.seq)).toEqual([1, 2, 3, 4, 5]);
     expect(stub.maxConcurrent).toBe(1);
   });
 
-  test("offline host: silent, never throws, queue drains", async () => {
-    const { tracker } = makeTracker(undefined); // port 9: nothing listens
-    const ctx = makeCtx();
-    tracker.handle({ type: "session_start" }, ctx);
-    tracker.handle({ type: "agent_start" }, ctx);
-    tracker.handle({ type: "agent_end", messages: [] }, ctx);
-    await tracker.flush(); // must not reject or hang
+  test("offline host: one-line warn per post, never throws, queue drains", async () => {
+    const { tracker } = makeTracker(undefined, { fetchFn: async () => { throw new TypeError("fetch failed"); } });
+    const warns: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (msg?: unknown) => { warns.push(String(msg)); };
+    try {
+      const ctx = makeCtx();
+      tracker.handle({ type: "session_start" }, ctx);
+      tracker.handle({ type: "agent_start" }, ctx);
+      tracker.handle({ type: "agent_end", messages: [] }, ctx);
+      await tracker.flush(); // must not reject or hang
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(warns.length).toBe(3);
+    for (const w of warns) {
+      expect(w).toContain("http://127.0.0.1:9/state");
+      expect(w.split("\n").length).toBe(1);
+    }
   });
 
-  test("non-2xx responses are swallowed silently", async () => {
+  test("non-2xx responses warn once per post with URL and status, never throw", async () => {
     const stub = startStub({ status: 500 });
     stubs.push(stub);
-    const { tracker } = makeTracker(stub);
-    const ctx = makeCtx();
-    tracker.handle({ type: "session_start" }, ctx);
-    tracker.handle({ type: "agent_start" }, ctx);
-    tracker.handle({ type: "agent_end", messages: [] }, ctx);
-    await tracker.flush(); // must not reject
-    expect(stub.payloads.length).toBe(2);
+    const warns: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (msg?: unknown) => { warns.push(String(msg)); };
+    try {
+      const { tracker } = makeTracker(stub);
+      const ctx = makeCtx();
+      tracker.handle({ type: "session_start" }, ctx);
+      tracker.handle({ type: "agent_start" }, ctx);
+      tracker.handle({ type: "agent_end", messages: [] }, ctx);
+      await tracker.flush(); // must not reject
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(stub.payloads.length).toBe(3);
+    expect(warns.length).toBe(3);
+    for (const w of warns) {
+      expect(w).toContain(stub.url);
+      expect(w).toContain("500");
+      expect(w.split("\n").length).toBe(1);
+    }
   });
 
   test("default URL honors WIN_NTF_PORT", async () => {
@@ -539,7 +578,7 @@ describe("outbound queue", () => {
       tracker.handle({ type: "session_start" }, makeCtx());
       tracker.handle({ type: "agent_start" }, makeCtx());
       await tracker.flush();
-      expect(stub.payloads.map((p) => p.state)).toEqual(["working"]);
+      expect(stub.payloads.map((p) => p.state)).toEqual(["idle", "working"]);
     } finally {
       delete process.env.WIN_NTF_PORT;
     }

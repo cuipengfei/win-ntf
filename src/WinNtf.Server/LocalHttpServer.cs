@@ -235,7 +235,9 @@ public sealed class LocalHttpServer : IAsyncDisposable
         "done" => AgentSessionState.Done,
         "error" => AgentSessionState.Error,
         "idle" => AgentSessionState.Idle,
-        _ => throw new NotificationValidationException("state must be one of: working, blocked, done, error, idle")
+        "unknown" => AgentSessionState.Unknown,
+        "closed" => AgentSessionState.Closed,
+        _ => throw new NotificationValidationException("state must be one of: working, blocked, done, error, idle, unknown, closed")
     };
 
     // Nullable State distinguishes a missing "state" field from an explicit "idle".

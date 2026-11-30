@@ -176,6 +176,32 @@ public static class LocalHttpServerTests
         TestAssert.Equal("omp", sink.LastState.App);
     }
 
+    public static async Task StateAcceptsUnknownAndClosedValues()
+    {
+        var port = FreeTcpPort();
+        var sink = new CapturingSink();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            sink);
+        await server.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var unknown = await client.PostAsync(
+            "/state",
+            Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"UnKnOwN\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.Accepted, unknown.StatusCode);
+        TestAssert.NotNull(sink.LastState);
+        TestAssert.Equal(AgentSessionState.Unknown, sink.LastState!.State);
+
+        var closed = await client.PostAsync(
+            "/state",
+            Json("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"closed\"}"));
+        TestAssert.Equal(System.Net.HttpStatusCode.Accepted, closed.StatusCode);
+        TestAssert.NotNull(sink.LastState);
+        TestAssert.Equal(AgentSessionState.Closed, sink.LastState!.State);
+    }
+
     public static async Task StateRejectsMissingRequiredFields()
     {
         var port = FreeTcpPort();

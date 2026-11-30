@@ -11,6 +11,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Net.Http
+
 Add-Type @"
 using System;
 using System.Collections.Generic;
@@ -18,6 +22,15 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class WinNtfSmokeWindows {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left, Top, Right, Bottom; }
+
+  [DllImport("user32.dll")]
+  public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+  [DllImport("user32.dll")]
+  public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
   [DllImport("user32.dll")]
@@ -88,10 +101,39 @@ function Wait-VisiblePopup([int]$ProcessId) {
   throw "visible win-ntf dock did not appear before timeout"
 }
 
+function Wait-RepoRows([IntPtr]$Window, [string]$Repo, [int]$Expected) {
+  $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty, $Repo)
+  $typeCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+  $condition = New-Object System.Windows.Automation.AndCondition ($nameCondition, $typeCondition)
+  $actual = 0
+  for ($i = 0; $i -lt 20; $i++) {
+    $rows = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $actual = $rows.Count
+    if ($actual -eq $Expected) { return }
+    Start-Sleep -Milliseconds 100
+  }
+  throw "repository row count was $actual, expected $Expected"
+}
+
+function Get-ScrollablePattern([IntPtr]$Window) {
+  $elements = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($element in $elements) {
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+        ($pattern.Current.VerticallyScrollable -or $pattern.Current.HorizontallyScrollable)) {
+      return $pattern
+    }
+  }
+  throw "long session list has no scrollable viewport"
+}
+
 if (-not (Test-Path $ExePath)) {
   throw "win-ntf executable not found: $ExePath"
 }
 
+[void][WinNtfSmokeWindows]::SetProcessDpiAwarenessContext([IntPtr](-4))
 $foregroundBefore = [WinNtfSmokeWindows]::GetForegroundWindow()
 $process = Start-Process -FilePath $ExePath -PassThru
 try {
@@ -116,23 +158,35 @@ try {
     throw "health endpoint did not return ok within timeout"
   }
 
-  $body = @{ title = $Title; text = $Text; variant = $Variant; durationMs = $DurationMs } | ConvertTo-Json -Compress
+  $startupWindow = Wait-VisiblePopup $process.Id
+  $rect = New-Object WinNtfSmokeWindows+RECT
+  if (-not [WinNtfSmokeWindows]::GetWindowRect($startupWindow, [ref]$rect)) {
+    throw "failed to get startup window rectangle"
+  }
+  $width = $rect.Right - $rect.Left
+  $height = $rect.Bottom - $rect.Top
+  if (-not (($width -eq 6 -and $height -eq 30) -or ($width -eq 30 -and $height -eq 6))) {
+    throw "unexpected startup edge bar size: ${width}x${height}"
+  }
+  Write-Host "PASS startup edge bar"
+
+  $body = @{ title = $Title; text = $Text; variant = $Variant; durationMs = $DurationMs; repo = "win-ntf-smoke" } | ConvertTo-Json -Compress
   $response = Invoke-WebRequest -UseBasicParsing -Uri $notifyUrl -Method Post -ContentType "application/json" -Body $body -TimeoutSec 5
   if ($response.StatusCode -ne 202) {
     throw "notify endpoint returned $($response.StatusCode), expected 202"
   }
 
-  $seq = 0
-  foreach ($state in @("working", "blocked")) {
-    $seq++
-    $stateBody = @{ repo = "win-ntf-smoke"; sessionId = "smoke-session"; seq = $seq; app = "smoke"; state = $state } | ConvertTo-Json -Compress
+  foreach ($session in @(@{ sessionId = "smoke-a"; state = "working" }, @{ sessionId = "smoke-b"; state = "blocked" })) {
+    $stateBody = @{ repo = "win-ntf-smoke"; sessionId = $session.sessionId; seq = 1; app = "smoke"; state = $session.state } | ConvertTo-Json -Compress
     $stateResponse = Invoke-WebRequest -UseBasicParsing -Uri $stateUrl -Method Post -ContentType "application/json" -Body $stateBody -TimeoutSec 5
     if ($stateResponse.StatusCode -ne 202) {
-      throw "state $state endpoint returned $($stateResponse.StatusCode), expected 202"
+      throw "state $($session.state) endpoint returned $($stateResponse.StatusCode), expected 202"
     }
   }
 
   $dockWindow = Wait-VisiblePopup $process.Id
+  Wait-RepoRows $dockWindow "win-ntf-smoke" 2
+  Write-Host "PASS independent sessions in the same repository"
   $foregroundAfter = [WinNtfSmokeWindows]::GetForegroundWindow()
   if ($foregroundAfter -ne $foregroundBefore -and $foregroundAfter -eq $dockWindow) {
     throw "win-ntf dock took foreground focus"
@@ -149,7 +203,70 @@ try {
     Write-Host "Screenshot saved to $ScreenshotPath"
   }
 
-  Write-Host "PASS health, notify, state and foreground smoke test. Visually confirm tray icon and dock appeared."
+  $closeBody = @{ repo = "win-ntf-smoke"; sessionId = "smoke-b"; seq = 2; app = "smoke"; state = "closed" } | ConvertTo-Json -Compress
+  $closeResponse = Invoke-WebRequest -UseBasicParsing -Uri $stateUrl -Method Post -ContentType "application/json" -Body $closeBody -TimeoutSec 5
+  if ($closeResponse.StatusCode -ne 202) {
+    throw "state closed endpoint returned $($closeResponse.StatusCode), expected 202"
+  }
+  Wait-RepoRows $dockWindow "win-ntf-smoke" 1
+  Write-Host "PASS closing one session preserves the other"
+
+  $client = $null
+  $contents = [System.Collections.Generic.List[System.Net.Http.StringContent]]::new()
+  $tasks = [System.Collections.Generic.List[System.Threading.Tasks.Task[System.Net.Http.HttpResponseMessage]]]::new()
+  try {
+    $client = [System.Net.Http.HttpClient]::new()
+    for ($i = 0; $i -lt 128; $i++) {
+      $scrollBody = @{ repo = "win-ntf-scroll-smoke"; sessionId = "scroll-$i"; seq = 1; app = "smoke"; state = "working" } | ConvertTo-Json -Compress
+      $content = [System.Net.Http.StringContent]::new($scrollBody, [System.Text.Encoding]::UTF8, "application/json")
+      $contents.Add($content)
+      $tasks.Add($client.PostAsync($stateUrl, $content))
+    }
+    foreach ($task in $tasks) {
+      $scrollResponse = $task.GetAwaiter().GetResult()
+      try {
+        if ([int]$scrollResponse.StatusCode -ne 202) {
+          throw "scroll state endpoint returned $([int]$scrollResponse.StatusCode), expected 202"
+        }
+      } finally {
+        $scrollResponse.Dispose()
+      }
+    }
+    Wait-RepoRows $dockWindow "win-ntf-scroll-smoke" 128
+
+    $pattern = Get-ScrollablePattern $dockWindow
+    $vertical = $pattern.Current.VerticallyScrollable
+    if ($vertical) {
+      $pattern.SetScrollPercent(-1, 60)
+    } else {
+      $pattern.SetScrollPercent(60, -1)
+    }
+    Start-Sleep -Milliseconds 150
+    if ($vertical) { $before = $pattern.Current.VerticalScrollPercent }
+    else { $before = $pattern.Current.HorizontalScrollPercent }
+    if ($before -le 0) { throw "scroll position did not advance: $before" }
+
+    foreach ($update in @(@{ seq = 2; state = "working" }, @{ seq = 3; state = "blocked" })) {
+      $updateBody = @{ repo = "win-ntf-scroll-smoke"; sessionId = "scroll-0"; seq = $update.seq; app = "smoke"; state = $update.state } | ConvertTo-Json -Compress
+      $updateResponse = Invoke-WebRequest -UseBasicParsing -Uri $stateUrl -Method Post -ContentType "application/json" -Body $updateBody -TimeoutSec 5
+      if ($updateResponse.StatusCode -ne 202) {
+        throw "scroll state $($update.state) endpoint returned $($updateResponse.StatusCode), expected 202"
+      }
+      Start-Sleep -Milliseconds 200
+      $pattern = Get-ScrollablePattern $dockWindow
+      if ($vertical) { $after = $pattern.Current.VerticalScrollPercent }
+      else { $after = $pattern.Current.HorizontalScrollPercent }
+      if ([Math]::Abs($after - $before) -gt 0.25) {
+        throw "scroll position changed: before=$before after=$after"
+      }
+    }
+    Write-Host "PASS scroll position survives heartbeat and state update"
+  } finally {
+    foreach ($content in $contents) { $content.Dispose() }
+    if ($null -ne $client) { $client.Dispose() }
+  }
+
+  Write-Host "PASS startup edge bar, health, notify, independent session rows, close, scroll preservation and foreground smoke test."
 } finally {
   if (-not $process.HasExited) {
     try { $process.CloseMainWindow() | Out-Null } catch { }

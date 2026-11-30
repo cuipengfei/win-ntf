@@ -22,8 +22,19 @@ public static class DockEndToEndTests
         var accepted = await dock.PostState("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"WoRkInG\"}");
         TestAssert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
         var snapshot = dock.Snapshot();
-        TestAssert.Equal(1, snapshot.Repos.Count);
-        TestAssert.Equal(AgentSessionState.Working, snapshot.Repos[0].EffectiveState);
+        TestAssert.Equal(1, snapshot.Rows.Count);
+        TestAssert.Equal(AgentSessionState.Working, snapshot.Rows[0].State);
+
+        var unknown = await dock.PostState("{\"repo\":\"win-ntf\",\"sessionId\":\"s2\",\"state\":\"unknown\"}");
+        TestAssert.Equal(HttpStatusCode.Accepted, unknown.StatusCode);
+        TestAssert.Equal(2, dock.Snapshot().Rows.Count);
+
+        // closed removes the row and never renders as one.
+        var closed = await dock.PostState("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"closed\"}");
+        TestAssert.Equal(HttpStatusCode.Accepted, closed.StatusCode);
+        var afterClose = dock.Snapshot();
+        TestAssert.Equal(1, afterClose.Rows.Count);
+        TestAssert.Equal("s2", afterClose.Rows[0].SessionId);
 
         TestAssert.Equal(HttpStatusCode.BadRequest, (await dock.PostState("{\"repo\":\"\",\"sessionId\":\"s1\",\"state\":\"working\"}")).StatusCode);
         TestAssert.Equal(HttpStatusCode.BadRequest, (await dock.PostState("{\"repo\":\"win-ntf\",\"sessionId\":\" \",\"state\":\"working\"}")).StatusCode);
@@ -37,251 +48,152 @@ public static class DockEndToEndTests
         TestAssert.Equal(HttpStatusCode.RequestEntityTooLarge, tooLarge.StatusCode);
     }
 
-    public static async Task RepoMergingAcrossNotifyAndState()
+    public static async Task RepoNamesMergeIntoSessionRow()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
         await dock.PostNotify("{\"title\":\"oc: win-ntf\",\"text\":\"a\"}");
         await dock.PostNotify("{\"title\":\"🤖 cc: win-ntf\",\"text\":\"b\"}");
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"c\",\"repo\":\"WIN-NTF\"}");
-        var state = await dock.PostState("{\"repo\":\"win-ntf\",\"sessionId\":\"s1\",\"state\":\"working\"}");
-        TestAssert.Equal(HttpStatusCode.Accepted, state.StatusCode);
+        var merged = dock.Snapshot();
+        TestAssert.Equal(1, merged.Rows.Count);
+        TestAssert.Equal("win-ntf", merged.Rows[0].RepoKey);
 
+        await dock.PostState("{\"repo\":\"WIN-NTF\",\"sessionId\":\"s1\",\"state\":\"working\"}");
+        // The session row replaces the pending legacy temp row for the same repo.
         var snapshot = dock.Snapshot();
-        TestAssert.Equal(1, snapshot.Repos.Count);
-        TestAssert.Equal("win-ntf", snapshot.Repos[0].RepoKey);
-        TestAssert.Equal(3, snapshot.Repos[0].BadgeCount);
-        TestAssert.Equal(1, snapshot.Repos[0].ActiveSessionCount);
+        TestAssert.Equal(1, snapshot.Rows.Count);
+        TestAssert.Equal("s1", snapshot.Rows[0].SessionId);
+        TestAssert.Equal("win-ntf", snapshot.Rows[0].RepoKey);
     }
 
-    public static async Task BadgeDecaysOneByOneWithoutExtending()
+    public static async Task LegacyNotifyTimerLifecycle()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"a\",\"repo\":\"repo-a\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(10);
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"b\",\"repo\":\"repo-a\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(37);
-        TestAssert.Equal(2, dock.Snapshot().Repos[0].BadgeCount);
-
-        dock.Clock.UtcNow = T0.AddSeconds(38);
-        TestAssert.Equal(1, dock.Snapshot().Repos[0].BadgeCount);
-
-        // A newer notification must not extend the remaining event's own lifetime.
-        dock.Clock.UtcNow = T0.AddSeconds(40);
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"c\",\"repo\":\"repo-a\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(47);
-        TestAssert.Equal(2, dock.Snapshot().Repos[0].BadgeCount);
-        dock.Clock.UtcNow = T0.AddSeconds(48);
-        TestAssert.Equal(1, dock.Snapshot().Repos[0].BadgeCount);
-
-        dock.Clock.UtcNow = T0.AddSeconds(78);
-        var hidden = dock.Snapshot();
-        TestAssert.Equal(0, hidden.Repos.Count);
-        TestAssert.Equal(DockMode.Hidden, hidden.Mode);
-    }
-
-    public static async Task ExpandedCompactHiddenLifecycle()
-    {
-        await using var dock = await Dock.StartAsync(new AppConfig());
-
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"a\",\"repo\":\"repo-a\"}");
-        TestAssert.Equal(DockMode.Expanded, dock.Snapshot().Mode);
+        var legacy = await dock.PostNotify("{\"title\":\"t\",\"text\":\"done\",\"position\":\"bottom-right\",\"persistent\":true,\"durationMs\":90000}");
+        TestAssert.Equal(HttpStatusCode.Accepted, legacy.StatusCode);
+        var expanded = dock.Snapshot();
+        TestAssert.Equal(DockMode.Expanded, expanded.Mode);
+        TestAssert.Equal(1, expanded.Rows.Count);
+        TestAssert.Null(expanded.Rows[0].SessionId);
 
         dock.Clock.UtcNow = T0.AddSeconds(8);
         TestAssert.Equal(DockMode.Compact, dock.Snapshot().Mode);
 
+        // durationMs is ignored; the global 8s Compact + 30s EdgeBar window applies.
         dock.Clock.UtcNow = T0.AddSeconds(38);
-        var hidden = dock.Snapshot();
-        TestAssert.Equal(DockMode.Hidden, hidden.Mode);
-        TestAssert.Equal(0, hidden.Repos.Count);
-    }
-
-    public static async Task EdgeBarKeepsExpiringUntilHidden()
-    {
-        await using var dock = await Dock.StartAsync(new AppConfig());
-
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"a\",\"repo\":\"repo-a\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(2);
-        TestAssert.Equal(DockMode.EdgeBar, dock.Store.CollapseToEdgeBar().Mode);
-
-        dock.Clock.UtcNow = T0.AddSeconds(5);
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"b\",\"repo\":\"repo-a\"}");
         var bar = dock.Snapshot();
         TestAssert.Equal(DockMode.EdgeBar, bar.Mode);
-        TestAssert.Equal(2, bar.Repos[0].BadgeCount);
-
-        dock.Clock.UtcNow = T0.AddSeconds(43);
-        var hidden = dock.Snapshot();
-        TestAssert.Equal(DockMode.Hidden, hidden.Mode);
-        TestAssert.Equal(0, hidden.Repos.Count);
+        TestAssert.Equal(0, bar.Rows.Count);
     }
 
-    public static async Task BlockedRetainsIconAndRecyclesWhenStale()
+    public static async Task SameRepoTwoRootSessionsAndCloseOne()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
-        var accepted = await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"BLOCKED\"}");
-        TestAssert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
-        TestAssert.Equal(1, dock.Snapshot().Repos[0].BadgeCount);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\"}");
+        dock.Clock.UtcNow = T0.AddSeconds(1);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s2\",\"state\":\"blocked\"}");
+        var merged = dock.Snapshot();
+        TestAssert.Equal(2, merged.Rows.Count);
+        TestAssert.Equal("s2", merged.Rows[0].SessionId);
+        TestAssert.Equal(AgentSessionState.Blocked, merged.Rows[0].State);
+        TestAssert.Equal("s1", merged.Rows[1].SessionId);
+        TestAssert.Equal(AgentSessionState.Working, merged.Rows[1].State);
 
-        dock.Clock.UtcNow = T0.AddSeconds(38);
-        var badgeZero = dock.Snapshot();
-        // Blocked keeps the Repo Owner icon after the red dot expires.
-        TestAssert.Equal(1, badgeZero.Repos.Count);
-        TestAssert.Equal(0, badgeZero.Repos[0].BadgeCount);
-        TestAssert.Equal(1, badgeZero.Repos[0].ActiveSessionCount);
-
-        dock.Clock.UtcNow = T0.AddSeconds(150);
-        var stale = dock.Snapshot();
-        TestAssert.Equal(0, stale.Repos.Count);
-        TestAssert.Equal(DockMode.Hidden, stale.Mode);
+        dock.Clock.UtcNow = T0.AddSeconds(2);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s2\",\"state\":\"closed\"}");
+        var afterClose = dock.Snapshot();
+        TestAssert.Equal(1, afterClose.Rows.Count);
+        TestAssert.Equal("s1", afterClose.Rows[0].SessionId);
+        TestAssert.Equal(AgentSessionState.Working, afterClose.Rows[0].State);
     }
 
-    public static async Task DoneErrorIdleRemovedWhenBadgeZero()
+    public static async Task HeartbeatKeepsRowAliveAndChangeWakesEdgeBar()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
         await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"done\"}");
-        TestAssert.Equal(1, dock.Snapshot().Repos[0].BadgeCount);
+        dock.Clock.UtcNow = T0.AddSeconds(8);
+        TestAssert.Equal(DockMode.Compact, dock.Snapshot().Mode);
 
         dock.Clock.UtcNow = T0.AddSeconds(38);
-        TestAssert.Equal(0, dock.Snapshot().Repos.Count);
+        var bar = dock.Snapshot();
+        // The done row survives via heartbeats while the dock rests as an auto EdgeBar.
+        TestAssert.Equal(DockMode.EdgeBar, bar.Mode);
+        TestAssert.Equal(1, bar.Rows.Count);
 
-        await dock.PostState("{\"repo\":\"repo-b\",\"sessionId\":\"s1\",\"state\":\"error\"}");
-        TestAssert.Equal(1, dock.Snapshot().Repos.Count);
-        dock.Clock.UtcNow = T0.AddSeconds(76);
-        TestAssert.Equal(0, dock.Snapshot().Repos.Count);
+        dock.Clock.UtcNow = T0.AddSeconds(40);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"done\"}");
+        TestAssert.Equal(DockMode.EdgeBar, dock.Snapshot().Mode);
 
-        // idle never adds a badge and leaves nothing to keep visible.
-        await dock.PostState("{\"repo\":\"repo-c\",\"sessionId\":\"s1\",\"state\":\"idle\"}");
-        TestAssert.Equal(0, dock.Snapshot().Repos.Count);
+        dock.Clock.UtcNow = T0.AddSeconds(50);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\"}");
+        var woken = dock.Snapshot();
+        TestAssert.Equal(DockMode.Expanded, woken.Mode);
+        TestAssert.Equal(AgentSessionState.Working, woken.Rows[0].State);
     }
 
-    public static async Task SeqKeepsDoneOrderAgainstLateWorking()
+    public static async Task ClosedRemovesRowAndLateSeqIgnored()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
         await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\",\"seq\":1}");
         dock.Clock.UtcNow = T0.AddSeconds(10);
-        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"done\",\"seq\":5}");
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"closed\",\"seq\":5}");
+        TestAssert.Equal(0, dock.Snapshot().Rows.Count);
 
         dock.Clock.UtcNow = T0.AddSeconds(11);
         var late = await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\",\"seq\":3}");
         TestAssert.Equal(HttpStatusCode.Accepted, late.StatusCode);
+        TestAssert.Equal(0, dock.Snapshot().Rows.Count);
 
-        var snapshot = dock.Snapshot();
-        TestAssert.Equal(AgentSessionState.Done, snapshot.Repos[0].EffectiveState);
-        TestAssert.Equal(1, snapshot.Repos[0].BadgeCount);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\",\"seq\":7}");
+        var revived = dock.Snapshot();
+        TestAssert.Equal(1, revived.Rows.Count);
+        TestAssert.Equal(AgentSessionState.Working, revived.Rows[0].State);
     }
 
-    public static async Task MultiSessionMergeAndChildAddsNoBadge()
+    public static async Task ManualEdgeBarStaysAcrossActivity()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
-        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(5);
-        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s2\",\"state\":\"blocked\"}");
-        var merged = dock.Snapshot();
-        TestAssert.Equal(AgentSessionState.Blocked, merged.Repos[0].EffectiveState);
-        TestAssert.Equal(1, merged.Repos[0].BadgeCount);
-        TestAssert.Equal(2, merged.Repos[0].ActiveSessionCount);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"done\"}");
+        dock.Clock.UtcNow = T0.AddSeconds(2);
+        TestAssert.Equal(DockMode.EdgeBar, dock.Store.CollapseToEdgeBar().Mode);
 
-        dock.Clock.UtcNow = T0.AddSeconds(6);
-        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s3\",\"state\":\"blocked\",\"parentSessionId\":\"s1\"}");
-        var child = dock.Snapshot();
-        TestAssert.Equal(1, child.Repos[0].BadgeCount);
-        TestAssert.Equal(3, child.Repos[0].ActiveSessionCount);
+        dock.Clock.UtcNow = T0.AddSeconds(5);
+        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"working\"}");
+        TestAssert.Equal(DockMode.EdgeBar, dock.Snapshot().Mode);
+
+        dock.Clock.UtcNow = T0.AddSeconds(7);
+        await dock.PostNotify("{\"title\":\"t\",\"text\":\"b\",\"repo\":\"repo-b\"}");
+        var notified = dock.Snapshot();
+        TestAssert.Equal(DockMode.EdgeBar, notified.Mode);
+        TestAssert.Equal(2, notified.Rows.Count);
+
+        dock.Clock.UtcNow = T0.AddSeconds(8);
+        var expanded = dock.Store.ExpandFromEdgeBar();
+        TestAssert.Equal(DockMode.Expanded, expanded.Mode);
     }
 
-    public static async Task DismissAllClearsEverything()
+    public static async Task DismissAllClearsToEdgeBar()
     {
         await using var dock = await Dock.StartAsync(new AppConfig());
 
         await dock.PostNotify("{\"title\":\"t\",\"text\":\"a\",\"repo\":\"repo-a\"}");
         await dock.PostState("{\"repo\":\"repo-b\",\"sessionId\":\"s1\",\"state\":\"blocked\"}");
-        TestAssert.Equal(2, dock.Snapshot().Repos.Count);
+        TestAssert.Equal(2, dock.Snapshot().Rows.Count);
 
         var dismissed = dock.Store.DismissAll();
-        TestAssert.Equal(DockMode.Hidden, dismissed.Mode);
-        TestAssert.Equal(0, dock.Snapshot().Repos.Count);
+        TestAssert.Equal(DockMode.EdgeBar, dismissed.Mode);
+        TestAssert.Equal(0, dock.Snapshot().Rows.Count);
 
         dock.Clock.UtcNow = T0.AddSeconds(1);
         await dock.PostState("{\"repo\":\"repo-b\",\"sessionId\":\"s1\",\"state\":\"blocked\"}");
         var revived = dock.Snapshot();
-        TestAssert.Equal(1, revived.Repos.Count);
-        TestAssert.Equal(1, revived.Repos[0].BadgeCount);
-    }
-
-    public static async Task UrgentReposSortBeforeWorkingByRecency()
-    {
-        await using var dock = await Dock.StartAsync(new AppConfig());
-
-        await dock.PostState("{\"repo\":\"repo-w\",\"sessionId\":\"s1\",\"state\":\"working\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(1);
-        await dock.PostState("{\"repo\":\"repo-b\",\"sessionId\":\"s1\",\"state\":\"blocked\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(2);
-        await dock.PostState("{\"repo\":\"repo-e\",\"sessionId\":\"s1\",\"state\":\"error\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(3);
-        await dock.PostState("{\"repo\":\"repo-x\",\"sessionId\":\"s1\",\"state\":\"working\"}");
-
-        var snapshot = dock.Snapshot();
-        TestAssert.Equal(4, snapshot.Repos.Count);
-        TestAssert.Equal("repo-e", snapshot.Repos[0].RepoKey);
-        TestAssert.Equal("repo-b", snapshot.Repos[1].RepoKey);
-        // Same urgency group orders by most recent activity first.
-        TestAssert.Equal("repo-x", snapshot.Repos[2].RepoKey);
-        TestAssert.Equal("repo-w", snapshot.Repos[3].RepoKey);
-    }
-
-    public static async Task OverflowPromotesAfterExpiry()
-    {
-        await using var dock = await Dock.StartAsync(new AppConfig(MaxVisible: 2));
-
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"a\",\"repo\":\"repo-a\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(1);
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"b\",\"repo\":\"repo-b\"}");
-        dock.Clock.UtcNow = T0.AddSeconds(2);
-        await dock.PostNotify("{\"title\":\"t\",\"text\":\"c\",\"repo\":\"repo-c\"}");
-
-        var capped = dock.Snapshot();
-        TestAssert.Equal(2, capped.Repos.Count);
-        TestAssert.Equal(1, capped.OverflowCount);
-        TestAssert.Equal("repo-c", capped.Repos[0].RepoKey);
-        TestAssert.Equal("repo-b", capped.Repos[1].RepoKey);
-
-        dock.Clock.UtcNow = T0.AddSeconds(38);
-        var promoted = dock.Snapshot();
-        TestAssert.Equal(2, promoted.Repos.Count);
-        TestAssert.Equal(0, promoted.OverflowCount);
-    }
-
-    public static async Task BlockedHeartbeatAddsBadgeOnce()
-    {
-        await using var dock = await Dock.StartAsync(new AppConfig());
-
-        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"blocked\"}");
-        TestAssert.Equal(1, dock.Snapshot().Repos[0].BadgeCount);
-
-        dock.Clock.UtcNow = T0.AddSeconds(30);
-        await dock.PostState("{\"repo\":\"repo-a\",\"sessionId\":\"s1\",\"state\":\"blocked\"}");
-        TestAssert.Equal(1, dock.Snapshot().Repos[0].BadgeCount);
-    }
-
-    public static async Task LegacyNotifyFieldsUseGlobalExpiry()
-    {
-        await using var dock = await Dock.StartAsync(new AppConfig());
-
-        var legacy = await dock.PostNotify(
-            "{\"title\":\"t\",\"text\":\"done\",\"position\":\"bottom-right\",\"persistent\":true,\"durationMs\":90000}");
-        TestAssert.Equal(HttpStatusCode.Accepted, legacy.StatusCode);
-        TestAssert.Equal(1, dock.Snapshot().Repos.Count);
-
-        // durationMs is ignored; the global shrink+retention window still applies.
-        dock.Clock.UtcNow = T0.AddSeconds(38);
-        var hidden = dock.Snapshot();
-        TestAssert.Equal(0, hidden.Repos.Count);
-        TestAssert.Equal(DockMode.Hidden, hidden.Mode);
+        TestAssert.Equal(1, revived.Rows.Count);
+        TestAssert.Equal(AgentSessionState.Blocked, revived.Rows[0].State);
     }
 
     private sealed class Dock : IAsyncDisposable

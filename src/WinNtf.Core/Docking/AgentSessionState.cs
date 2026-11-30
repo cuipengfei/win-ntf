@@ -6,5 +6,8 @@ public enum AgentSessionState
     Working,
     Blocked,
     Done,
-    Error
+    Error,
+    Unknown,
+    // Lifecycle-only request: removes a session, never renders as a row.
+    Closed
 }

@@ -18,7 +18,6 @@ public sealed class DockPresenter : INotificationSink, IDisposable
 {
     private readonly DockStateStore _store;
     private readonly AppConfigStore _configStore;
-    private readonly RepoVisualResolver _resolver;
     private readonly DockWindow _window;
     private readonly DispatcherTimer _transitionTimer;
     private readonly DispatcherTimer _fullscreenTimer;
@@ -34,7 +33,6 @@ public sealed class DockPresenter : INotificationSink, IDisposable
         _configStore = configStore;
         _dispatcher = System.Windows.Application.Current.Dispatcher;
         _store = new DockStateStore(config, new SystemClock());
-        _resolver = new RepoVisualResolver(config);
         _anchor = config.DockAnchor ?? InitialAnchorFromDefaultPosition(config);
 
         _window = new DockWindow();
@@ -53,6 +51,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
         _fullscreenTimer.Tick += (_, _) => PollFullscreen();
         _fullscreenTimer.Start();
         PollFullscreen();
+        ApplyCurrentSnapshot();
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
@@ -79,7 +78,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
         return Task.CompletedTask;
     }
 
-    /// <summary>Tray action: clears every badge and tracked session, then hides the dock.</summary>
+    /// <summary>Tray action: clears every tracked session and row; the dock falls back to the EdgeBar.</summary>
     public void DismissAll()
     {
         _store.DismissAll();
@@ -125,7 +124,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
 
         var snapshot = _store.GetSnapshot();
         ScheduleTransition(snapshot.NextTransitionAtUtc);
-        if (snapshot.Mode == DockMode.Hidden || _fullscreenSuppressed)
+        if (_fullscreenSuppressed)
         {
             _window.CancelInteractionAndHide();
             return;
@@ -137,7 +136,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
             return;
         }
 
-        _window.ApplySnapshot(snapshot, _anchor, _resolver);
+        _window.ApplySnapshot(snapshot, _anchor);
 
         try
         {

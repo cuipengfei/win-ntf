@@ -7,12 +7,10 @@ public sealed record AppConfig(
     int Port = 9876,
     bool StartOnLogin = true,
     NotificationPosition DefaultPosition = NotificationPosition.TopRight,
-    int MaxVisible = 10,
     DockAnchor? DockAnchor = null,
     int ShrinkSeconds = 8,
     int RetentionSeconds = 30,
-    int StaleSessionSeconds = 120,
-    Dictionary<string, RepoVisualOverride>? RepoOverrides = null)
+    int StaleSessionSeconds = 120)
 {
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -26,11 +24,6 @@ public sealed record AppConfig(
         if (Port is < 1 or > 65535)
         {
             throw new NotificationValidationException("port must be between 1 and 65535");
-        }
-
-        if (MaxVisible < 1)
-        {
-            throw new NotificationValidationException("maxVisible must be at least 1");
         }
 
         if (ShrinkSeconds < 1)

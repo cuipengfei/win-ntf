@@ -6,7 +6,7 @@
 
 ## 概览
 
-`win-ntf` 是 .NET 8 Windows 桌面通知程序，提供本地通知通道。链路：`agent hooks -> POST /notify`、`OMP extension -> POST /state`，两者都进入同一个 WPF 自绘 Floating Dock。四个项目分层：纯逻辑 `Core`、loopback HTTP `Server`、WPF/托盘 `App`、自定义测试运行器 `Tests`。
+`win-ntf` 是 .NET 8 Windows agent 会话状态浮窗，提供本地通知与状态通道。链路：`agent hooks -> POST /notify`、`OMP extension -> POST /state`，两者都进入同一个 WPF 自绘 Floating Dock。四个项目分层：纯逻辑 `Core`、loopback HTTP `Server`、WPF/托盘 `App`、自定义测试运行器 `Tests`。
 
 ## 结构
 
@@ -72,7 +72,7 @@ Windows 打包（需 PowerShell + 7-Zip）：`./scripts/package-win-x64.ps1` 显
 - WebView2 / Electron / Tauri
 - Windows Toast 作为主 UI（用 WPF 自绘）
 
-Floating Dock **必须**非侵入：免交互自动收缩与逐条到期消亡（不设常驻 `×` 关闭控件、不允许 `persistent` 永久霸占屏幕，点击可收为贴边短条），且**不抢前台焦点**。
+Floating Dock **必须**非侵入：每个打开的根 agent 会话独立显示状态圆点与仓库名，免交互自动收缩，无活动或无会话时保留极小贴边短条；点击收起或展开，不设常驻 `×` 关闭控件，`persistent` 不覆盖计时。窗口跨虚拟桌面可见，且**不抢前台焦点**。
 
 ## 提交规范
 
