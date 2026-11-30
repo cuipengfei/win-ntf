@@ -333,7 +333,7 @@ public partial class DockWindow : Window
         var brush = new SolidColorBrush(StatusColor(state));
         if (state is AgentSessionState.Idle or AgentSessionState.Done)
         {
-            // herdr draws idle/done as hollow dots, not filled ones.
+            // Settled sessions (idle and done) render as hollow green rings.
             return new Ellipse
             {
                 Width = HollowDotSize,
