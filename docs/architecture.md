@@ -12,11 +12,11 @@
 
 ## 状态与显示
 
-状态圆点采用 [Herdr v0.9.5 的圆点样式](https://github.com/herdrdev/herdr/blob/v0.9.5/src/client/shell.rs)：`working` 黄色实心点、`blocked` 红色实心点、`done` 青色实心点、`idle` 绿色空心点、`unknown` 灰色小点。配色使用 [Gruvbox 深浅主题](https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/state.rs)。兼容状态 `error` 使用红色实心点。
+状态圆点：`working` 黄色实心点、`blocked` 和兼容状态 `error` 红色实心点、`idle` 和 `done` 绿色空心圆环（直径 9px、描边 1.5px）、`unknown` 灰色小实心点。浮窗无终端窗格焦点感知，跑完停下与空闲统一显示空心绿环。配色使用 [Gruvbox 深浅主题](https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/state.rs)。
 
 会话首次出现或状态改变时展开列表，静默 `shrinkSeconds` 后收为紧凑列表。两种列表都显示状态圆点和仓库名。`working` 或 `blocked` 会话存在时，紧凑列表保持可见；所有会话均无活动且显示期限到达后，浮窗收为贴边 **Edge Bar**。启动后尚无会话、关闭最后一个会话或清除列表后，也保留极小短条。
 
-所有打开状态都需要保活，包括 `idle`、`done`、`error`。相同状态的心跳只刷新失联期限，不重启显示计时或重新排列条目。`closed` 移除对应会话；任何状态超过 `staleSessionSeconds` 未更新，也会被移除。序号高水位在移除后保留，迟到的旧报告不会复活会话。子会话不独立显示。
+所有打开状态都需要保活，包括 `idle`、`done`、`error`。相同状态的心跳只刷新失联期限，不重启显示计时或重新排列条目。`closed` 移除对应会话，不显示该会话行；任何状态超过 `staleSessionSeconds` 未更新，也会被移除。序号高水位在移除后保留，迟到的旧报告不会复活会话。子会话不独立显示。
 
 旧 `/notify` 为仓库提供临时文本提醒；同仓库已有根会话时，只唤醒现有列表。提醒按全局显示期限到期，`durationMs` 和 `persistent` 保留请求兼容性。状态紧急的条目优先；列表显示全部根会话，超出屏幕空间时可滚动查看。
 

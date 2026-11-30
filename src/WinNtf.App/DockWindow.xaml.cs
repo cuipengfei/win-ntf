@@ -30,7 +30,8 @@ public partial class DockWindow : Window
 {
     private const double DotSize = 8;
     private const double UnknownDotSize = 4.5;
-    private const double DotHollowStroke = 1.6;
+    private const double HollowDotSize = 9;
+    private const double DotHollowStroke = 1.5;
     private const double ShadowMargin = 12;
     private const double ShadowExtraBottom = 2;
     private static readonly TimeSpan DragPollInterval = TimeSpan.FromMilliseconds(16);
@@ -330,13 +331,13 @@ public partial class DockWindow : Window
     private Ellipse BuildDot(AgentSessionState state)
     {
         var brush = new SolidColorBrush(StatusColor(state));
-        if (state == AgentSessionState.Idle)
+        if (state is AgentSessionState.Idle or AgentSessionState.Done)
         {
-            // herdr draws idle as a hollow dot, not a filled one.
+            // herdr draws idle/done as hollow dots, not filled ones.
             return new Ellipse
             {
-                Width = DotSize,
-                Height = DotSize,
+                Width = HollowDotSize,
+                Height = HollowDotSize,
                 Stroke = brush,
                 StrokeThickness = DotHollowStroke,
                 Fill = Brushes.Transparent
@@ -467,8 +468,7 @@ public partial class DockWindow : Window
     {
         AgentSessionState.Working => _darkTheme ? FromHex(0xFABD2F) : FromHex(0xB57614),
         AgentSessionState.Blocked or AgentSessionState.Error => _darkTheme ? FromHex(0xFB4934) : FromHex(0x9D0006),
-        AgentSessionState.Done => _darkTheme ? FromHex(0x8EC07C) : FromHex(0x427B58),
-        AgentSessionState.Idle => _darkTheme ? FromHex(0xB8BB26) : FromHex(0x79740E),
+        AgentSessionState.Idle or AgentSessionState.Done => _darkTheme ? FromHex(0xB8BB26) : FromHex(0x79740E),
         _ => _darkTheme ? FromHex(0x928374) : FromHex(0x928374)
     };
 

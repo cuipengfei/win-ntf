@@ -8,7 +8,7 @@ WPF 桌面进程，依赖 `Core` + `Server`。唯一允许引用 WPF 的层。�
 |------|------|
 | 启动编排（单实例→配置→server→tray） | [App.xaml.cs](src/WinNtf.App/App.xaml.cs) |
 | Floating Dock 控制器（状态机驱动/计时/全屏退让/吸附持久化） | [DockPresenter.cs](src/WinNtf.App/DockPresenter.cs) |
-| 自绘浮窗窗口（Herdr 圆点+仓库名行/EdgeBar/零焦点拖拽/主题） | [DockWindow.xaml.cs](src/WinNtf.App/DockWindow.xaml.cs) · [DockWindow.xaml](src/WinNtf.App/DockWindow.xaml) |
+| 自绘浮窗窗口（状态圆点（实心/空心圆）+仓库名行/EdgeBar/零焦点拖拽/主题） | [DockWindow.xaml.cs](src/WinNtf.App/DockWindow.xaml.cs) · [DockWindow.xaml](src/WinNtf.App/DockWindow.xaml) |
 | Win32 互操作（扩展样式/SetWindowPos/显示器/全屏态） | [NativeMethods.cs](src/WinNtf.App/NativeMethods.cs) |
 | PerMonitorV2 清单 | [app.manifest](src/WinNtf.App/app.manifest) |
 | 托盘菜单（测试通知/Dismiss all/打开配置/退出） | [TrayController.cs](src/WinNtf.App/TrayController.cs) |

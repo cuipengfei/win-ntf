@@ -10,7 +10,7 @@ Status: ready-for-agent
 
 1. 一个 WPF 自绘 Floating Dock，跨 Windows 虚拟桌面可见，不抢前台焦点。默认右上角，拖动后吸附最近屏幕边并保存位置。
 2. 每个 Agent Row 是左侧 Status Dot 加右侧仓库名文本。左右边纵向排列，上下边横向排列，每个条目的圆点与文字顺序一致。
-3. 圆点沿用 Herdr v0.9.5 的 dots 模式：working 黄色实心点，blocked 红色实心点，done 青色实心点，idle 绿色空心点，unknown 灰色小点。Error 兼容报告使用红色实心点。配色使用 Gruvbox 深浅主题。
+3. 圆点采用实心/空心圆方案：working 黄色实心点（8px），blocked 与 error 红色实心点（8px），idle 与 done 统一为绿色空心圆环（直径 9px、描边 1.5px，因浮窗无终端窗格焦点感知，已停止与空闲不可区分故统一显示空心绿环），unknown 灰色小实心点（4.5px）。配色使用 Gruvbox 深浅主题：working #FABD2F/#B57614，blocked/error #FB4934/#9D0006，idle/done #B8BB26/#79740E，unknown #928374/#928374。
 4. 根会话以仓库标识和 sessionId 区分。同仓库两个会话各占一行，状态更新互不覆盖。子会话不增加行。仓库名去除 agent 前缀及前导 emoji，忽略大小写归组。
 5. Expanded 与 Compact 均显示圆点和仓库名；Compact 减少间距。状态紧急的条目优先，心跳不改变排序。全部根会话均显示，超过屏幕空间时通过滚动查看。
 6. Edge Bar 为贴靠当前边的极小短条，左右边为 6×30 物理像素，上下边为 30×6 物理像素。启动无会话、关闭最后一个会话或自动计时结束后仍保留短条。
