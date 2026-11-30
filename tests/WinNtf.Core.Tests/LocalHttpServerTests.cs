@@ -296,6 +296,51 @@ public static class LocalHttpServerTests
         TestAssert.Equal(System.Net.HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
     }
 
+    public static async Task OversizedRequestsRespondBeforeUploadCompletes()
+    {
+        var port = FreeTcpPort();
+        var sink = new CapturingSink();
+        await using var server = new LocalHttpServer(
+            new LocalHttpServerOptions(port),
+            new NotificationNormalizer(),
+            sink);
+        await server.StartAsync();
+
+        var body = new byte[(int)LocalHttpServer.MaxRequestBodyBytes * 8];
+        foreach (var path in new[] { "/notify", "/state" })
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var client = new System.Net.Sockets.TcpClient { SendBufferSize = 4096 };
+            await client.ConnectAsync(System.Net.IPAddress.Loopback, port, timeout.Token);
+            await using var stream = client.GetStream();
+            var headers = System.Text.Encoding.ASCII.GetBytes(
+                $"POST {path} HTTP/1.1\r\n" +
+                "Host: 127.0.0.1\r\n" +
+                "Content-Type: application/json\r\n" +
+                $"Content-Length: {body.Length}\r\n" +
+                "Connection: close\r\n" +
+                "\r\n");
+            await stream.WriteAsync(headers, timeout.Token);
+
+            using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, leaveOpen: true);
+            var response = await reader.ReadToEndAsync(timeout.Token);
+            TestAssert.True(response.StartsWith("HTTP/1.1 413 Payload Too Large\r\n", StringComparison.Ordinal));
+
+            await stream.WriteAsync(body, timeout.Token);
+            client.Client.Shutdown(System.Net.Sockets.SocketShutdown.Send);
+        }
+
+        TestAssert.Null(sink.Last);
+        TestAssert.Null(sink.LastState);
+
+        using var healthTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var httpClient = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        var health = await httpClient.GetAsync("/health", healthTimeout.Token);
+        var healthBody = await health.Content.ReadAsStringAsync(healthTimeout.Token);
+        TestAssert.Equal(System.Net.HttpStatusCode.OK, health.StatusCode);
+        TestAssert.Equal("ok", healthBody);
+    }
+
     private static StringContent Json(string json) => new(json, System.Text.Encoding.UTF8, "application/json");
 
     private static int FreeTcpPort()

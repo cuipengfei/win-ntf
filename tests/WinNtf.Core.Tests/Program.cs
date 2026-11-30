@@ -77,6 +77,7 @@ public static class Program
             (nameof(LocalHttpServerTests.StateRejectsNumericAndCompoundStateValues), LocalHttpServerTests.StateRejectsNumericAndCompoundStateValues),
             (nameof(LocalHttpServerTests.StateRejectsBadJson), LocalHttpServerTests.StateRejectsBadJson),
             (nameof(LocalHttpServerTests.StateRejectsOversizedPayload), LocalHttpServerTests.StateRejectsOversizedPayload),
+            (nameof(LocalHttpServerTests.OversizedRequestsRespondBeforeUploadCompletes), LocalHttpServerTests.OversizedRequestsRespondBeforeUploadCompletes),
             (nameof(DockEndToEndTests.StateEndpointValidatesAndAccepts), DockEndToEndTests.StateEndpointValidatesAndAccepts),
             (nameof(DockEndToEndTests.RepoNamesMergeIntoSessionRow), DockEndToEndTests.RepoNamesMergeIntoSessionRow),
             (nameof(DockEndToEndTests.LegacyNotifyTimerLifecycle), DockEndToEndTests.LegacyNotifyTimerLifecycle),
@@ -98,7 +99,7 @@ public static class Program
             catch (Exception ex)
             {
                 failures += 1;
-                Console.Error.WriteLine($"FAIL {test.Name}: {ex.Message}");
+                Console.Error.WriteLine($"FAIL {test.Name}: {ex}");
             }
         }
 

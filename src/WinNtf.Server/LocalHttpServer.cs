@@ -127,26 +127,23 @@ public sealed class LocalHttpServer : IAsyncDisposable
                 return;
             }
 
+            if (request.BodyTooLarge && request.Method == "POST" && (request.Path is "/notify" or "/state"))
+            {
+                await WriteResponseAsync(stream, 413, "Payload Too Large", null, timeout.Token);
+                // Finish the response, then drain in-flight uploads within the request timeout to avoid TCP resets.
+                client.Client.Shutdown(SocketShutdown.Send);
+                await stream.CopyToAsync(Stream.Null, 8192, timeout.Token);
+                return;
+            }
+
             if (request.Method == "POST" && request.Path == "/notify")
             {
-                if (request.BodyTooLarge)
-                {
-                    await WriteResponseAsync(stream, 413, "Payload Too Large", null, timeout.Token);
-                    return;
-                }
-
                 await HandleNotifyAsync(stream, request.Body, timeout.Token);
                 return;
             }
 
             if (request.Method == "POST" && request.Path == "/state")
             {
-                if (request.BodyTooLarge)
-                {
-                    await WriteResponseAsync(stream, 413, "Payload Too Large", null, timeout.Token);
-                    return;
-                }
-
                 await HandleStateAsync(stream, request.Body, timeout.Token);
                 return;
             }
