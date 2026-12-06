@@ -110,6 +110,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
             }
 
             _store.UpdateConfig(_config);
+            _window.AnimateNextPlacement();
         }
 
         ApplyCurrentSnapshot();

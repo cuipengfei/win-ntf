@@ -1,51 +1,102 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Runtime.InteropServices;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using Color = System.Windows.Media.Color;
-using Size = System.Windows.Size;
-using Orientation = System.Windows.Controls.Orientation;
-using HorizontalAlignment = System.Windows.HorizontalAlignment;
-using VerticalAlignment = System.Windows.VerticalAlignment;
-using Brushes = System.Windows.Media.Brushes;
-using Ellipse = System.Windows.Shapes.Ellipse;
 using Microsoft.Win32;
 using WinNtf.Core;
 using WinNtf.Core.Docking;
 using WinNtf.Core.Positioning;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using Ellipse = System.Windows.Shapes.Ellipse;
+using FontFamily = System.Windows.Media.FontFamily;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Orientation = System.Windows.Controls.Orientation;
+using Point = System.Windows.Point;
+using ScrollBar = System.Windows.Controls.Primitives.ScrollBar;
+using Size = System.Windows.Size;
+using ToolTip = System.Windows.Controls.ToolTip;
+using VerticalAlignment = System.Windows.VerticalAlignment;
 
 namespace WinNtf.App;
 
 /// <summary>
 /// The single self-drawn Floating Dock window (zero focus, per Ticket 03 verified config B).
-/// Rendering rebuilds the whole visual tree from a <see cref="DockSnapshot"/>; placement is
-/// always physical-pixel <c>SetWindowPos</c> so the window never steals activation.
+/// Placement is always physical-pixel <c>SetWindowPos</c> so the window never steals activation.
 /// </summary>
 public partial class DockWindow : Window
 {
     private const double DotSize = 8;
+    private const double DotSlotSize = 9;
+    private const double WorkingHaloSize = 14;
     private const double UnknownDotSize = 4.5;
     private const double HollowDotSize = 9;
     private const double DotHollowStroke = 1.5;
-    private const double ShadowMargin = 12;
-    private const double ShadowExtraBottom = 2;
+    private const double ShadowMargin = 16;
+    private const double ShadowExtraBottom = 6;
+    private const double WorkingDotCycleMs = 2200.0;
+    private const double SnapDurationMs = 200.0;
     private static readonly TimeSpan DragPollInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan MotionFrameInterval = TimeSpan.FromMilliseconds(33);
+    private static readonly FontFamily DockFontFamily = new("Segoe UI Variable Text, Segoe UI");
+
+    private static readonly Color[] RainbowDark =
+    [
+        FromHex(0xF7A8C4),
+        FromHex(0xFBD38D),
+        FromHex(0x9AE6B4),
+        FromHex(0x90CDF4),
+        FromHex(0xC4B5FD)
+    ];
+
+    private static readonly Color[] RainbowLight =
+    [
+        FromHex(0xC84B7A),
+        FromHex(0xC97A16),
+        FromHex(0x2E8B57),
+        FromHex(0x2B74B9),
+        FromHex(0x7654B8)
+    ];
+
+    private readonly record struct WorkingDotTarget(Ellipse Core, Ellipse Halo, ScaleTransform HaloScale);
+
+    private readonly record struct WaveCharTarget(
+        SolidColorBrush Brush,
+        ScaleTransform Scale,
+        TranslateTransform Translate,
+        int Index,
+        int Count);
 
     private IntPtr _hwnd;
     private DockSnapshot? _snapshot;
+    private DockMode? _lastRenderedMode;
     private readonly ScrollViewer _scrollViewer = new() { Focusable = false, CanContentScroll = false };
     private DockAnchor _anchor = null!;
     private bool _darkTheme;
     private readonly DispatcherTimer _dragTimer;
+    private readonly DispatcherTimer _motionTimer;
+    private readonly DispatcherTimer _snapTimer;
+    private readonly Stopwatch _motionClock = Stopwatch.StartNew();
+    private readonly List<WorkingDotTarget> _workingDots = [];
+    private readonly List<WaveCharTarget> _waveChars = [];
+    private Border? _workingEdgeBar;
+    private bool _edgeBarHovered;
     private NativeMethods.POINT _pressCursor;
     private NativeMethods.RECT _pressRect;
     private double _dragThreshold;
     private bool _isDragging;
+    private bool _animateNextPlacement;
+    private NativeMethods.RECT _snapFromRect;
+    private DockPlacement? _snapToPlacement;
+    private double _snapStartMs;
 
     /// <summary>Raised for a press+release without crossing the drag threshold (collapse/restore).</summary>
     public event Action? Clicked;
@@ -58,11 +109,16 @@ public partial class DockWindow : Window
 
     public bool IsInteracting => _dragTimer.IsEnabled;
 
+    public void AnimateNextPlacement() => _animateNextPlacement = true;
+
     /// <summary>Fullscreen yield outranks drag protection.</summary>
     public void CancelInteractionAndHide()
     {
         _dragTimer.Stop();
+        _snapTimer.Stop();
+        _motionTimer.Stop();
         _isDragging = false;
+        _animateNextPlacement = false;
         if (IsVisible) { Hide(); }
     }
 
@@ -73,9 +129,23 @@ public partial class DockWindow : Window
         Left = -32000;
         Top = -32000;
         _darkTheme = IsSystemDarkTheme();
+        UpdateThemeResources();
+
+        if (Resources["MacScrollBarStyle"] is Style scrollBarStyle)
+        {
+            _scrollViewer.Resources[typeof(ScrollBar)] = scrollBarStyle;
+        }
+
         PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDown;
         _dragTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = DragPollInterval };
         _dragTimer.Tick += OnDragTimerTick;
+
+        _motionTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = MotionFrameInterval };
+        _motionTimer.Tick += (_, _) => UpdateMotionFrame();
+
+        _snapTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = DragPollInterval };
+        _snapTimer.Tick += OnSnapTimerTick;
+
         _scrollViewer.PreviewMouseWheel += (_, e) =>
         {
             if (DockPositionCalculator.OrientationFor(_anchor.Edge) == DockOrientation.Horizontal)
@@ -84,8 +154,15 @@ public partial class DockWindow : Window
                 e.Handled = true;
             }
         };
+
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
-        Closed += (_, _) => SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        Closed += (_, _) =>
+        {
+            _dragTimer.Stop();
+            _snapTimer.Stop();
+            _motionTimer.Stop();
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        };
     }
 
     public void ApplySnapshot(DockSnapshot snapshot, DockAnchor anchor)
@@ -93,13 +170,14 @@ public partial class DockWindow : Window
         _snapshot = snapshot;
         _anchor = anchor;
 
-        if (!IsVisible)
+        var wasVisible = IsVisible;
+        if (!wasVisible)
         {
             // Content is (re)built before the first Show so nothing renders at the parking position.
             Show();
         }
 
-        RebuildAndPlace();
+        RebuildAndPlace(animateModeChange: wasVisible);
     }
 
     /// <summary>Renders the current content at the window's DPI and saves it as a PNG.</summary>
@@ -170,7 +248,7 @@ public partial class DockWindow : Window
         return IntPtr.Zero;
     }
 
-    private void RebuildAndPlace()
+    private void RebuildAndPlace(bool animateModeChange)
     {
         if (_snapshot is not { } snapshot || _hwnd == IntPtr.Zero)
         {
@@ -183,13 +261,23 @@ public partial class DockWindow : Window
             return;
         }
 
+        _workingDots.Clear();
+        _waveChars.Clear();
+        _workingEdgeBar = null;
+        _edgeBarHovered = false;
+
         var scale = NativeMethods.DpiScale(_hwnd);
+        var modeChanged = animateModeChange && _lastRenderedMode is { } previousMode && previousMode != snapshot.Mode;
+        _lastRenderedMode = snapshot.Mode;
+
         int physicalWidth;
         int physicalHeight;
+        UIElement newContent;
+
         if (snapshot.Mode == DockMode.EdgeBar)
         {
             var verticalEdge = _anchor.Edge is DockEdge.Left or DockEdge.Right;
-            Content = BuildEdgeBar(scale);
+            newContent = BuildEdgeBar(scale, snapshot);
             physicalWidth = verticalEdge ? NativeMethods.EdgeBarThicknessPx : NativeMethods.EdgeBarLengthPx;
             physicalHeight = verticalEdge ? NativeMethods.EdgeBarLengthPx : NativeMethods.EdgeBarThicknessPx;
         }
@@ -204,10 +292,18 @@ public partial class DockWindow : Window
             var root = new Grid { Margin = new Thickness(ShadowMargin, ShadowMargin, ShadowMargin, ShadowMargin + ShadowExtraBottom) };
             root.Children.Add(BuildCapsule(snapshot, expanded, vertical, availableSize));
             root.Measure(new Size(monitorTarget.Width / scale, monitorTarget.Height / scale));
-            Content = root;
+            newContent = root;
             physicalWidth = (int)Math.Ceiling(root.DesiredSize.Width * scale);
             physicalHeight = (int)Math.Ceiling(root.DesiredSize.Height * scale);
         }
+
+        Content = newContent;
+        if (modeChanged && AnimationsEnabled)
+        {
+            ApplyModeTransition(newContent);
+        }
+
+        SyncMotionTimer();
 
         var placement = DockPositionCalculator.PlaceForAnchor(
             _anchor,
@@ -216,7 +312,64 @@ public partial class DockWindow : Window
             monitors,
             marginPx: 12,
             flushToEdge: snapshot.Mode == DockMode.EdgeBar);
-        NativeMethods.MoveAndSizeWindow(_hwnd, placement.Left, placement.Top, placement.Width, placement.Height);
+
+        if (_animateNextPlacement && AnimationsEnabled && NativeMethods.GetRect(_hwnd, out var currentRect) && currentRect.Width > 0)
+        {
+            _animateNextPlacement = false;
+            StartSnapAnimation(currentRect, placement);
+        }
+        else
+        {
+            _animateNextPlacement = false;
+            _snapTimer.Stop();
+            NativeMethods.MoveAndSizeWindow(_hwnd, placement.Left, placement.Top, placement.Width, placement.Height);
+        }
+    }
+
+    private void ApplyModeTransition(UIElement element)
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var duration = new Duration(TimeSpan.FromMilliseconds(160));
+
+        element.RenderTransformOrigin = new Point(0.5, 0.5);
+        var scaleTransform = new ScaleTransform(0.94, 0.94);
+        element.RenderTransform = scaleTransform;
+
+        var fadeIn = new DoubleAnimation(0.25, 1.0, duration) { EasingFunction = ease };
+        var scaleIn = new DoubleAnimation(0.94, 1.0, duration) { EasingFunction = ease };
+
+        element.BeginAnimation(OpacityProperty, fadeIn);
+        scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, scaleIn);
+        scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, scaleIn);
+    }
+
+    private void StartSnapAnimation(NativeMethods.RECT fromRect, DockPlacement target)
+    {
+        _snapFromRect = fromRect;
+        _snapToPlacement = target;
+        _snapStartMs = _motionClock.Elapsed.TotalMilliseconds;
+        _snapTimer.Start();
+    }
+
+    private void OnSnapTimerTick(object? sender, EventArgs e)
+    {
+        if (_hwnd == IntPtr.Zero || _snapToPlacement is not { } target)
+        {
+            _snapTimer.Stop();
+            return;
+        }
+
+        var progress = (_motionClock.Elapsed.TotalMilliseconds - _snapStartMs) / SnapDurationMs;
+        if (progress >= 1.0)
+        {
+            _snapTimer.Stop();
+            NativeMethods.MoveAndSizeWindow(_hwnd, target.Left, target.Top, target.Width, target.Height);
+            return;
+        }
+
+        var left = DockVisualModel.InterpolatePosition(_snapFromRect.Left, target.Left, progress);
+        var top = DockVisualModel.InterpolatePosition(_snapFromRect.Top, target.Top, progress);
+        NativeMethods.MoveAndSizeWindow(_hwnd, left, top, target.Width, target.Height);
     }
 
     private MonitorWorkArea TargetMonitor(IReadOnlyList<MonitorWorkArea> monitors)
@@ -244,29 +397,42 @@ public partial class DockWindow : Window
 
     private Border BuildCapsule(DockSnapshot snapshot, bool expanded, bool vertical, Size availableSize)
     {
-        var capsule = new Border
+        var cornerRadius = DockVisualModel.CapsuleCornerRadius(vertical, expanded, snapshot.Rows.Count);
+        var innerRadius = Math.Max(0, cornerRadius - 1);
+
+        // Outer glass shell: 1px low-alpha dark outline for wallpaper separation + layered soft shadow.
+        var outerShell = new Border
         {
             MaxWidth = availableSize.Width,
             MaxHeight = availableSize.Height,
             Background = new SolidColorBrush(CapsuleBackground),
-            BorderBrush = new SolidColorBrush(CapsuleBorder),
+            BorderBrush = new SolidColorBrush(CapsuleOuterBorder),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(vertical ? 27 : expanded ? 20 : 19),
-            Padding = vertical
-                ? (expanded ? new Thickness(10, 12, 10, 12) : new Thickness(8, 8, 8, 8))
-                : (expanded ? new Thickness(14, 15, 14, 12) : new Thickness(10, 10, 10, 10)),
+            CornerRadius = new CornerRadius(cornerRadius),
             Effect = new DropShadowEffect
             {
                 Color = Colors.Black,
-                Opacity = _darkTheme ? 0.3 : 0.15,
-                BlurRadius = 24,
-                ShadowDepth = 3,
+                Opacity = _darkTheme ? 0.40 : 0.17,
+                BlurRadius = _darkTheme ? 28 : 24,
+                ShadowDepth = _darkTheme ? 6 : 5,
                 Direction = 270
             }
         };
 
+        // Inner highlight rim + top specular sheen for macOS glass depth.
+        var innerHighlight = new Border
+        {
+            CornerRadius = new CornerRadius(innerRadius),
+            BorderThickness = new Thickness(1),
+            BorderBrush = BuildInnerHighlightBorderBrush(),
+            Background = BuildTopSheenBrush(),
+            Padding = vertical
+                ? (expanded ? new Thickness(10, 9, 10, 9) : new Thickness(8, 6, 8, 6))
+                : (expanded ? new Thickness(13, 8, 13, 8) : new Thickness(10, 6, 10, 6))
+        };
+
         var panel = new StackPanel { Orientation = vertical ? Orientation.Vertical : Orientation.Horizontal };
-        var gap = vertical ? (expanded ? 8.0 : 5.0) : (expanded ? 10.0 : 6.0);
+        var gap = vertical ? (expanded ? 3.0 : 2.0) : (expanded ? 8.0 : 5.0);
 
         foreach (var row in snapshot.Rows)
         {
@@ -278,8 +444,11 @@ public partial class DockWindow : Window
             panel.Children.Add(new TextBlock
             {
                 Text = "暂无会话",
+                FontFamily = DockFontFamily,
+                FontWeight = FontWeights.Medium,
                 Foreground = new SolidColorBrush(InkColor),
-                FontSize = 11
+                Opacity = 0.72,
+                FontSize = expanded ? 12 : 11
             });
         }
 
@@ -300,37 +469,114 @@ public partial class DockWindow : Window
         scrollViewer.Content = panel;
         scrollViewer.VerticalScrollBarVisibility = vertical ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         scrollViewer.HorizontalScrollBarVisibility = vertical ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
-        capsule.Child = scrollViewer;
-        return capsule;
+        innerHighlight.Child = scrollViewer;
+        outerShell.Child = innerHighlight;
+        return outerShell;
     }
 
     private FrameworkElement BuildRow(AgentRowSnapshot row, bool expanded, bool vertical)
     {
-        var name = new TextBlock
-        {
-            Text = row.DisplayName,
-            FontSize = expanded ? 11 : 10,
-            Foreground = new SolidColorBrush(InkColor),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = vertical ? 96 : 72,
-            TextAlignment = TextAlignment.Left
-        };
-
         var dot = BuildDot(row.State);
         dot.VerticalAlignment = VerticalAlignment.Center;
-        dot.Margin = new Thickness(0, 0, 6, 0);
-        var item = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        item.Children.Add(dot);
-        item.Children.Add(name);
+        dot.Margin = new Thickness(0, 0, 7, 0);
+
+        var label = row.State == AgentSessionState.Working && AnimationsEnabled
+            ? BuildWorkingWaveLabel(row.DisplayName, expanded, vertical)
+            : BuildStaticLabel(row.DisplayName, row.State, expanded, vertical);
+
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        content.Children.Add(dot);
+        content.Children.Add(label);
+
+        var rowBackground = new SolidColorBrush(Colors.Transparent);
+        var container = new Border
+        {
+            Background = rowBackground,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 3, 6, 3),
+            Margin = new Thickness(-3, 0, -3, 0),
+            Child = content
+        };
+
+        var hoverColor = RowHoverColor;
+        container.MouseEnter += (_, _) => rowBackground.Color = hoverColor;
+        container.MouseLeave += (_, _) => rowBackground.Color = Colors.Transparent;
 
         // Same-named repos stay distinguishable via the session id in the tooltip.
-        item.ToolTip = row.SessionId is { } sessionId ? $"{row.DisplayName} — {sessionId}" : row.DisplayName;
-        return item;
+        var tipText = row.SessionId is { } sessionId ? $"{row.DisplayName} — {sessionId}" : row.DisplayName;
+        container.ToolTip = BuildGlassToolTip(tipText);
+        return container;
     }
 
-    private Ellipse BuildDot(AgentSessionState state)
+    private TextBlock BuildStaticLabel(string displayName, AgentSessionState state, bool expanded, bool vertical)
     {
-        var brush = new SolidColorBrush(StatusColor(state));
+        return new TextBlock
+        {
+            Text = displayName,
+            FontFamily = DockFontFamily,
+            FontWeight = FontWeights.Medium,
+            FontSize = expanded ? 12 : 11,
+            Foreground = new SolidColorBrush(InkColor),
+            Opacity = DockVisualModel.RowTextOpacity(state),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = vertical ? 108 : 80,
+            TextAlignment = TextAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
+    private FrameworkElement BuildWorkingWaveLabel(string displayName, bool expanded, bool vertical)
+    {
+        var maxChars = vertical ? 14 : 10;
+        var visibleText = displayName.Length > maxChars
+            ? string.Concat(displayName.AsSpan(0, maxChars - 1), "…")
+            : displayName;
+
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = vertical ? 108 : 80
+        };
+
+        var fontSize = expanded ? 12 : 11;
+        var count = visibleText.Length;
+        for (var i = 0; i < count; i++)
+        {
+            var brush = new SolidColorBrush(InkColor);
+            var scale = new ScaleTransform(1.0, 1.0);
+            var translate = new TranslateTransform(0.0, 0.0);
+            var transformGroup = new TransformGroup();
+            transformGroup.Children.Add(scale);
+            transformGroup.Children.Add(translate);
+
+            var ch = new TextBlock
+            {
+                Text = visibleText[i].ToString(),
+                FontFamily = DockFontFamily,
+                FontWeight = FontWeights.Medium,
+                FontSize = fontSize,
+                Foreground = brush,
+                RenderTransformOrigin = new Point(0.5, 0.75),
+                RenderTransform = transformGroup
+            };
+
+            panel.Children.Add(ch);
+            _waveChars.Add(new WaveCharTarget(brush, scale, translate, i, count));
+        }
+
+        return panel;
+    }
+
+    private FrameworkElement BuildDot(AgentSessionState state)
+    {
+        var color = StatusColor(state);
+        var brush = new SolidColorBrush(color);
+
         if (state is AgentSessionState.Idle or AgentSessionState.Done)
         {
             // Settled sessions (idle and done) render as hollow green rings.
@@ -344,19 +590,223 @@ public partial class DockWindow : Window
             };
         }
 
+        if (state == AgentSessionState.Working && AnimationsEnabled)
+        {
+            var slot = new Grid
+            {
+                Width = DotSlotSize,
+                Height = DotSlotSize,
+                ClipToBounds = false
+            };
+
+            var haloBrush = new RadialGradientBrush
+            {
+                GradientOrigin = new Point(0.5, 0.5),
+                Center = new Point(0.5, 0.5),
+                RadiusX = 0.5,
+                RadiusY = 0.5
+            };
+            haloBrush.GradientStops.Add(new GradientStop(Color.FromArgb(173, color.R, color.G, color.B), 0.0));
+            haloBrush.GradientStops.Add(new GradientStop(Color.FromArgb(61, color.R, color.G, color.B), 0.50));
+            haloBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 0.78));
+
+            var haloScale = new ScaleTransform(1.0, 1.0);
+            var halo = new Ellipse
+            {
+                Width = WorkingHaloSize,
+                Height = WorkingHaloSize,
+                Fill = haloBrush,
+                Margin = new Thickness((DotSlotSize - WorkingHaloSize) / 2.0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = haloScale,
+                IsHitTestVisible = false
+            };
+
+            var core = new Ellipse
+            {
+                Width = DotSize,
+                Height = DotSize,
+                Fill = brush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            slot.Children.Add(halo);
+            slot.Children.Add(core);
+            _workingDots.Add(new WorkingDotTarget(core, halo, haloScale));
+            return slot;
+        }
+
         var size = state == AgentSessionState.Unknown ? UnknownDotSize : DotSize;
         return new Ellipse { Width = size, Height = size, Fill = brush };
     }
 
-    private Border BuildEdgeBar(double scale)
+    private Border BuildEdgeBar(double scale, DockSnapshot snapshot)
     {
+        var status = DockVisualModel.ResolveEdgeBarStatus(snapshot.Rows);
+        var barColor = status switch
+        {
+            EdgeBarStatus.Alert => StatusColor(AgentSessionState.Error),
+            EdgeBarStatus.Working => StatusColor(AgentSessionState.Working),
+            _ => AccentColor
+        };
+
+        var baseOpacity = status == EdgeBarStatus.Alert ? 0.90 : 0.65;
+
         // 6x30 / 30x6 physical pixels; keep the 3px corner radius physical-exact across DPIs.
-        return new Border
+        var bar = new Border
         {
             CornerRadius = new CornerRadius(3.0 / scale),
-            Background = new SolidColorBrush(AccentColor) { Opacity = 0.6 }
+            Background = new SolidColorBrush(barColor),
+            Opacity = baseOpacity
+        };
+
+        bar.MouseEnter += (_, _) =>
+        {
+            _edgeBarHovered = true;
+            bar.Opacity = 0.96;
+        };
+        bar.MouseLeave += (_, _) =>
+        {
+            _edgeBarHovered = false;
+            if (status != EdgeBarStatus.Working || !AnimationsEnabled)
+            {
+                bar.Opacity = baseOpacity;
+            }
+        };
+
+        if (status == EdgeBarStatus.Working && AnimationsEnabled)
+        {
+            _workingEdgeBar = bar;
+        }
+
+        return bar;
+    }
+
+    private ToolTip BuildGlassToolTip(string text)
+    {
+        var bubble = new Border
+        {
+            Background = new SolidColorBrush(CapsuleBackground),
+            BorderBrush = new SolidColorBrush(CapsuleOuterBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(9, 5, 9, 5),
+            Child = new TextBlock
+            {
+                Text = text,
+                FontFamily = DockFontFamily,
+                FontWeight = FontWeights.Medium,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(InkColor)
+            },
+            Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                Opacity = _darkTheme ? 0.36 : 0.16,
+                BlurRadius = 14,
+                ShadowDepth = 3,
+                Direction = 270
+            }
+        };
+
+        return new ToolTip
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            HasDropShadow = false,
+            Content = bubble
         };
     }
+
+    // --- continuous clock animations (working dot + rainbow wave + edge bar) ---
+
+    private void SyncMotionTimer()
+    {
+        var hasAnimatedTargets = _workingDots.Count > 0 || _waveChars.Count > 0 || _workingEdgeBar is not null;
+        if (IsVisible && AnimationsEnabled && hasAnimatedTargets)
+        {
+            UpdateMotionFrame();
+            if (!_motionTimer.IsEnabled)
+            {
+                _motionTimer.Start();
+            }
+        }
+        else
+        {
+            _motionTimer.Stop();
+        }
+    }
+
+    private void UpdateMotionFrame()
+    {
+        var nowMs = _motionClock.Elapsed.TotalMilliseconds;
+
+        // 2.2s smooth sine wave for tight working dot glow and working edge-bar breath.
+        var dotWave = 0.5 - 0.5 * Math.Cos((nowMs % WorkingDotCycleMs) / WorkingDotCycleMs * 2.0 * Math.PI);
+        if (_workingDots.Count > 0)
+        {
+            var coreOpacity = 0.74 + 0.26 * dotWave;
+            var haloScale = 0.76 + 0.36 * dotWave;
+            var haloOpacity = 0.20 + 0.60 * dotWave;
+
+            for (var i = 0; i < _workingDots.Count; i++)
+            {
+                var target = _workingDots[i];
+                target.Core.Opacity = coreOpacity;
+                target.Halo.Opacity = haloOpacity;
+                target.HaloScale.ScaleX = haloScale;
+                target.HaloScale.ScaleY = haloScale;
+            }
+        }
+
+        if (_workingEdgeBar is not null && !_edgeBarHovered)
+        {
+            _workingEdgeBar.Opacity = 0.52 + 0.43 * dotWave;
+        }
+
+        if (_waveChars.Count > 0)
+        {
+            var baseColor = InkColor;
+            var baseAlpha = _darkTheme ? 0.80 : 0.82;
+            var palette = _darkTheme ? RainbowDark : RainbowLight;
+
+            for (var i = 0; i < _waveChars.Count; i++)
+            {
+                var target = _waveChars[i];
+                var sample = DockVisualModel.SampleWorkingTextWave(nowMs, target.Index, target.Count);
+                target.Scale.ScaleX = sample.Scale;
+                target.Scale.ScaleY = sample.Scale;
+                target.Translate.Y = sample.OffsetY;
+
+                var rainbow = SamplePalette(palette, sample.RainbowPosition);
+                var r = (byte)Math.Round(baseColor.R + (rainbow.R - baseColor.R) * sample.Weight);
+                var g = (byte)Math.Round(baseColor.G + (rainbow.G - baseColor.G) * sample.Weight);
+                var b = (byte)Math.Round(baseColor.B + (rainbow.B - baseColor.B) * sample.Weight);
+                var a = (byte)Math.Round(255.0 * (baseAlpha + (1.0 - baseAlpha) * sample.Weight));
+                target.Brush.Color = Color.FromArgb(a, r, g, b);
+            }
+        }
+    }
+
+    private static Color SamplePalette(Color[] palette, double t)
+    {
+        var clamped = Math.Clamp(t, 0.0, 1.0);
+        var scaled = clamped * (palette.Length - 1);
+        var index = Math.Min(palette.Length - 2, (int)Math.Floor(scaled));
+        var frac = scaled - index;
+        var a = palette[index];
+        var b = palette[index + 1];
+        return Color.FromRgb(
+            (byte)Math.Round(a.R + (b.R - a.R) * frac),
+            (byte)Math.Round(a.G + (b.G - a.G) * frac),
+            (byte)Math.Round(a.B + (b.B - a.B) * frac));
+    }
+
+    private static bool AnimationsEnabled => SystemParameters.ClientAreaAnimation;
 
     // --- zero-focus drag via polling (DragMove is forbidden for this window) ---
 
@@ -364,7 +814,7 @@ public partial class DockWindow : Window
     {
         for (var node = e.OriginalSource as DependencyObject; node != null; node = VisualTreeHelper.GetParent(node))
         {
-            if (node is System.Windows.Controls.Primitives.ScrollBar)
+            if (node is ScrollBar)
             {
                 return;
             }
@@ -377,6 +827,7 @@ public partial class DockWindow : Window
             return;
         }
 
+        _snapTimer.Stop();
         var scale = NativeMethods.DpiScale(_hwnd);
         _dragThreshold = Math.Max(
             5.0,
@@ -437,7 +888,60 @@ public partial class DockWindow : Window
         }
 
         _darkTheme = dark;
+        UpdateThemeResources();
         LayoutInvalidated?.Invoke();
+    }
+
+    private void UpdateThemeResources()
+    {
+        Resources["DockScrollThumbBrush"] = new SolidColorBrush(
+            _darkTheme ? Color.FromArgb(82, 255, 255, 255) : Color.FromArgb(66, 15, 23, 42));
+    }
+
+    private LinearGradientBrush BuildTopSheenBrush()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1)
+        };
+        if (_darkTheme)
+        {
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(28, 255, 255, 255), 0.0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(6, 255, 255, 255), 0.38));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(184, 255, 255, 255), 0.0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(46, 255, 255, 255), 0.40));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
+        }
+
+        return brush;
+    }
+
+    private LinearGradientBrush BuildInnerHighlightBorderBrush()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1)
+        };
+        if (_darkTheme)
+        {
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(61, 255, 255, 255), 0.0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(24, 255, 255, 255), 0.45));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(12, 255, 255, 255), 1.0));
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(245, 255, 255, 255), 0.0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(140, 255, 255, 255), 0.50));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(90, 255, 255, 255), 1.0));
+        }
+
+        return brush;
     }
 
     private static bool IsSystemDarkTheme()
@@ -454,14 +958,18 @@ public partial class DockWindow : Window
     {
         get
         {
-            var color = _darkTheme ? FromHex(0x262B34) : FromHex(0xFAFBFD);
-            return Color.FromArgb(_darkTheme ? (byte)209 : (byte)194, color.R, color.G, color.B);
+            var color = _darkTheme ? FromHex(0x222730) : FromHex(0xF8FAFD);
+            return Color.FromArgb(_darkTheme ? (byte)204 : (byte)204, color.R, color.G, color.B);
         }
     }
 
-    private Color CapsuleBorder => _darkTheme
-        ? Color.FromArgb(38, 255, 255, 255)
-        : Color.FromArgb(204, 255, 255, 255);
+    private Color CapsuleOuterBorder => _darkTheme
+        ? Color.FromArgb(133, 0, 0, 0)
+        : Color.FromArgb(28, 15, 23, 42);
+
+    private Color RowHoverColor => _darkTheme
+        ? Color.FromArgb(20, 255, 255, 255)
+        : Color.FromArgb(14, 15, 23, 42);
 
     /// <summary>Dot colors from herdr v0.9.5 src/app/state.rs Palette::gruvbox/gruvbox_light.</summary>
     private Color StatusColor(AgentSessionState state) => state switch

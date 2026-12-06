@@ -10,6 +10,78 @@
         ShowActivated="False"
         Topmost="True"
         SizeToContent="Manual"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
         MinWidth="0"
         MinHeight="0">
+  <Window.Resources>
+    <SolidColorBrush x:Key="DockScrollThumbBrush" Color="#52FFFFFF" />
+
+    <Style x:Key="MacScrollThumbStyle" TargetType="Thumb">
+      <Setter Property="OverridesDefaultStyle" Value="True" />
+      <Setter Property="IsTabStop" Value="False" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Thumb">
+            <Border Background="{DynamicResource DockScrollThumbBrush}"
+                    CornerRadius="2"
+                    SnapsToDevicePixels="True" />
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="MacScrollBarStyle" TargetType="ScrollBar">
+      <Setter Property="Stylus.IsPressAndHoldEnabled" Value="False" />
+      <Setter Property="Stylus.IsFlicksEnabled" Value="False" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Width" Value="4" />
+      <Setter Property="MinWidth" Value="4" />
+      <Setter Property="Margin" Value="2,2,0,2" />
+      <Setter Property="Opacity" Value="0" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent" SnapsToDevicePixels="True">
+              <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+                <Track.Thumb>
+                  <Thumb Style="{StaticResource MacScrollThumbStyle}" />
+                </Track.Thumb>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto" />
+          <Setter Property="MinWidth" Value="0" />
+          <Setter Property="Height" Value="4" />
+          <Setter Property="MinHeight" Value="4" />
+          <Setter Property="Margin" Value="2,2,2,0" />
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ScrollBar">
+                <Grid Background="Transparent" SnapsToDevicePixels="True">
+                  <Track x:Name="PART_Track" IsDirectionReversed="False" Focusable="False">
+                    <Track.Thumb>
+                      <Thumb Style="{StaticResource MacScrollThumbStyle}" />
+                    </Track.Thumb>
+                  </Track>
+                </Grid>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Opacity" Value="1" />
+        </Trigger>
+        <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ScrollViewer}, Path=IsMouseOver}" Value="True">
+          <Setter Property="Opacity" Value="0.85" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
 </Window>
