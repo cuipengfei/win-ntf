@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -549,7 +550,7 @@ public partial class DockWindow : Window
             ? string.Concat(displayName.AsSpan(0, maxChars - 1), "…")
             : displayName;
 
-        var panel = new StackPanel
+        var panel = new WaveLabelPanel(displayName)
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1020,4 +1021,25 @@ public partial class DockWindow : Window
 
     private static Color FromHex(int rgb) =>
         Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+
+    /// <summary>
+    /// Exposes the animated character stack as a single UI Automation Text element with the
+    /// full display name, hiding per-character TextBlocks from UIA traversal.
+    /// </summary>
+    private sealed class WaveLabelPanel(string accessibleName) : StackPanel
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() =>
+            new WaveLabelAutomationPeer(this, accessibleName);
+    }
+
+    private sealed class WaveLabelAutomationPeer(WaveLabelPanel owner, string accessibleName)
+        : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() =>
+            AutomationControlType.Text;
+
+        protected override string GetNameCore() => accessibleName;
+
+        protected override List<AutomationPeer> GetChildrenCore() => [];
+    }
 }

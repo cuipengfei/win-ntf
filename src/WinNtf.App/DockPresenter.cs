@@ -25,6 +25,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
     private AppConfig _config;
     private DockAnchor _anchor;
     private bool _fullscreenSuppressed;
+    private int _renderScheduled;
     private bool _disposed;
 
     public DockPresenter(AppConfig config, AppConfigStore configStore)
@@ -59,7 +60,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
     public Task ShowAsync(NormalizedNotification notification, CancellationToken cancellationToken)
     {
         _store.RecordNotification(notification);
-        RunOnDispatcher(ApplyCurrentSnapshot);
+        ScheduleApplySnapshot();
         return Task.CompletedTask;
     }
 
@@ -74,7 +75,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
             // The server validates /state before dispatch; nothing to show for invalid input.
         }
 
-        RunOnDispatcher(ApplyCurrentSnapshot);
+        ScheduleApplySnapshot();
         return Task.CompletedTask;
     }
 
@@ -82,7 +83,7 @@ public sealed class DockPresenter : INotificationSink, IDisposable
     public void DismissAll()
     {
         _store.DismissAll();
-        RunOnDispatcher(ApplyCurrentSnapshot);
+        ScheduleApplySnapshot();
     }
 
     private void OnWindowClicked()
@@ -183,18 +184,25 @@ public sealed class DockPresenter : INotificationSink, IDisposable
         ApplyCurrentSnapshot();
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => RunOnDispatcher(ApplyCurrentSnapshot);
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => ScheduleApplySnapshot();
 
-    private void RunOnDispatcher(Action action)
+    private void ScheduleApplySnapshot()
     {
-        if (_dispatcher.CheckAccess())
+        if (_disposed)
         {
-            action();
+            return;
         }
-        else
+
+        if (Interlocked.Exchange(ref _renderScheduled, 1) == 0)
         {
-            _dispatcher.BeginInvoke(action);
+            _dispatcher.BeginInvoke(DrainScheduledApplySnapshot);
         }
+    }
+
+    private void DrainScheduledApplySnapshot()
+    {
+        Interlocked.Exchange(ref _renderScheduled, 0);
+        ApplyCurrentSnapshot();
     }
 
     private static DockAnchor InitialAnchorFromDefaultPosition(AppConfig config)
