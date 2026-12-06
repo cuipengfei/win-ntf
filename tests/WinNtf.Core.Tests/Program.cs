@@ -86,6 +86,11 @@ public static class Program
             (nameof(DockEndToEndTests.ClosedRemovesRowAndLateSeqIgnored), DockEndToEndTests.ClosedRemovesRowAndLateSeqIgnored),
             (nameof(DockEndToEndTests.ManualEdgeBarStaysAcrossActivity), DockEndToEndTests.ManualEdgeBarStaysAcrossActivity),
             (nameof(DockEndToEndTests.DismissAllClearsToEdgeBar), DockEndToEndTests.DismissAllClearsToEdgeBar),
+            (nameof(DockVisualModelTests.EdgeBarStatusPrioritizesAlertOverWorkingAndNeutral), Sync(DockVisualModelTests.EdgeBarStatusPrioritizesAlertOverWorkingAndNeutral)),
+            (nameof(DockVisualModelTests.CapsuleCornerRadiusDistinguishesMultiRowVerticalFromPills), Sync(DockVisualModelTests.CapsuleCornerRadiusDistinguishesMultiRowVerticalFromPills)),
+            (nameof(DockVisualModelTests.RowTextOpacitySeparatesActiveSettledAndUnknownStates), Sync(DockVisualModelTests.RowTextOpacitySeparatesActiveSettledAndUnknownStates)),
+            (nameof(DockVisualModelTests.WorkingTextWaveTravelsLeftToRightAndReturns), Sync(DockVisualModelTests.WorkingTextWaveTravelsLeftToRightAndReturns)),
+            (nameof(DockVisualModelTests.SnapInterpolationClampsAndEasesMonotonically), Sync(DockVisualModelTests.SnapInterpolationClampsAndEasesMonotonically)),
         };
 
         var failures = 0;
