@@ -101,14 +101,74 @@ function Wait-VisiblePopup([int]$ProcessId) {
   throw "visible win-ntf dock did not appear before timeout"
 }
 
+function Count-WaveMatches([string]$Joined, [string[]]$Candidates) {
+  foreach ($candidate in $Candidates) {
+    $matched = 0
+    $idx = 0
+    while (($pos = $Joined.IndexOf($candidate, $idx, [System.StringComparison]::Ordinal)) -ge 0) {
+      $matched++
+      $idx = $pos + $candidate.Length
+    }
+    if ($matched -gt 0) {
+      return $matched
+    }
+  }
+  return 0
+}
+
 function Wait-RepoRows([IntPtr]$Window, [string]$Repo, [int]$Expected) {
-  $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty, $Repo)
-  $typeCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
-  $condition = New-Object System.Windows.Automation.AndCondition ($nameCondition, $typeCondition)
+  $typeCondition = New-Object System.Windows.Automation.PropertyCondition (
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Text)
+
+  $waveCandidates = [System.Collections.Generic.List[string]]::new()
+  foreach ($maxChars in @(14, 10)) {
+    $text = if ($Repo.Length -gt $maxChars) { $Repo.Substring(0, $maxChars - 1) + [char]0x2026 } else { $Repo }
+    if (-not $waveCandidates.Contains($text)) {
+      $waveCandidates.Add($text)
+    }
+  }
+  $candidateArray = @($waveCandidates | Sort-Object { $_.Length } -Descending)
+
+  $cacheRequest = New-Object System.Windows.Automation.CacheRequest
+  $cacheRequest.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+  $cacheRequest.TreeScope = [System.Windows.Automation.TreeScope]::Element
+
   $actual = 0
   for ($i = 0; $i -lt 20; $i++) {
-    $rows = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
-    $actual = $rows.Count
+    $scope = $cacheRequest.Activate()
+    try {
+      $nodes = [System.Windows.Automation.AutomationElement]::FromHandle($Window).FindAll(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        $typeCondition)
+    } finally {
+      $scope.Dispose()
+    }
+
+    $count = 0
+    $singleCharRun = [System.Text.StringBuilder]::new()
+    foreach ($node in $nodes) {
+      $name = $node.Cached.Name
+      if ($null -eq $name) { continue }
+
+      if ($name.Length -eq 1) {
+        [void]$singleCharRun.Append($name)
+      } else {
+        if ($singleCharRun.Length -gt 0) {
+          $count += Count-WaveMatches $singleCharRun.ToString() $candidateArray
+          [void]$singleCharRun.Clear()
+        }
+        if ($name -eq $Repo) {
+          $count++
+        }
+      }
+    }
+
+    if ($singleCharRun.Length -gt 0) {
+      $count += Count-WaveMatches $singleCharRun.ToString() $candidateArray
+    }
+
+    $actual = $count
     if ($actual -eq $Expected) { return }
     Start-Sleep -Milliseconds 100
   }
